@@ -1,0 +1,3005 @@
+'use client';
+
+import React, { useState, useEffect, useMemo } from 'react';
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import {
+  Calendar,
+  Clock,
+  DollarSign,
+  AlertTriangle,
+  MapPin,
+  Users,
+  Navigation,
+  MessageSquare,
+  CheckCircle2,
+  XCircle,
+  Wrench,
+  Compass,
+  BellRing,
+  RotateCcw,
+  TrendingUp,
+  Search,
+  ExternalLink,
+  ChevronRight,
+  ChevronDown,
+  ShieldAlert,
+  Sparkles,
+  LogOut,
+  Banknote,
+  Smartphone,
+  Shuffle,
+  Settings,
+  Plus,
+  Edit2,
+  Check,
+  Sliders,
+  Scissors,
+  Trash2,
+  CloudRain,
+  CalendarClock,
+  Ban,
+  Send,
+} from 'lucide-react';
+import { supabase } from '@/lib/supabase/client';
+import { AppointmentStatus, AppointmentWithDetails, PaymentMethod, BarberConfig, Service } from '@/types/database';
+import {
+  getAppointmentsByDate,
+  updateAppointmentStatus,
+  completeAppointment,
+  markNoShowAppointment,
+  markWhatsAppNotified,
+  getClientsWithStats,
+  ClientWithStats,
+  getMonthFinancialReport,
+  FinancialReport,
+  cancelAppointment,
+  rescheduleAppointment,
+} from '@/services/dashboard';
+import {
+  getBarberConfig,
+  updateBarberConfig,
+  getAllServices,
+  createService,
+  updateService,
+  toggleServiceActive,
+  deleteService,
+} from '@/services/settings';
+import { logoutAdmin } from '@/services/auth';
+import { formatCOP } from '@/lib/utils';
+import DynamicLocationPicker from '@/components/maps/DynamicLocationPicker';
+
+type DashboardTab = 'ruta' | 'recordatorios' | 'clientes' | 'finanzas' | 'ajustes';
+
+export default function BarberDashboardPage() {
+  const router = useRouter();
+  const [activeTab, setActiveTab] = useState<DashboardTab>('ruta');
+
+  // Custom Styled Confirmation Modal State (replaces native window.confirm)
+  const [confirmModal, setConfirmModal] = useState<{
+    isOpen: boolean;
+    title: string;
+    message: string;
+    confirmText?: string;
+    variant?: 'danger' | 'warning' | 'primary';
+    onConfirm: () => void;
+  }>({
+    isOpen: false,
+    title: '',
+    message: '',
+    onConfirm: () => {},
+  });
+
+  const closeConfirmModal = () => {
+    setConfirmModal((prev) => ({ ...prev, isOpen: false }));
+  };
+
+  // Service Closure & Payment Modal State
+  const [closureModal, setClosureModal] = useState<{
+    isOpen: boolean;
+    appointment: AppointmentWithDetails | null;
+    paymentMethod: PaymentMethod;
+    cashAmount: number;
+    transferAmount: number;
+    error: string | null;
+  }>({
+    isOpen: false,
+    appointment: null,
+    paymentMethod: 'efectivo',
+    cashAmount: 0,
+    transferAmount: 0,
+    error: null,
+  });
+
+  const closeClosureModal = () => {
+    setClosureModal((prev) => ({ ...prev, isOpen: false, appointment: null, error: null }));
+  };
+
+  const handleLogout = () => {
+    setConfirmModal({
+      isOpen: true,
+      title: '¿Cerrar Sesión?',
+      message: '¿Estás seguro de que deseas salir del Panel de Control de BarberRuta?',
+      confirmText: 'Cerrar Sesión',
+      variant: 'danger',
+      onConfirm: async () => {
+        closeConfirmModal();
+        await logoutAdmin();
+        router.push('/login');
+        router.refresh();
+      },
+    });
+  };
+
+  // Dates state (initialized on mount for Next.js prerender compatibility)
+  const [selectedDate, setSelectedDate] = useState('2026-10-30');
+  const [todayStr, setTodayStr] = useState('2026-10-30');
+  const [tomorrowStr, setTomorrowStr] = useState('2026-10-31');
+  const [currentMonth, setCurrentMonth] = useState('2026-10');
+
+  // Tab 1: Ruta
+  const [appointments, setAppointments] = useState<AppointmentWithDetails[]>([]);
+  const [isLoadingAppointments, setIsLoadingAppointments] = useState(true);
+  const [actionLoadingId, setActionLoadingId] = useState<string | null>(null);
+  const [showFinishedAppointments, setShowFinishedAppointments] = useState(false);
+
+  // Tab 2: Recordatorios
+  const [tomorrowAppointments, setTomorrowAppointments] = useState<AppointmentWithDetails[]>([]);
+  const [isLoadingTomorrow, setIsLoadingTomorrow] = useState(false);
+
+  // Tab 3: Clientes
+  const [clients, setClients] = useState<ClientWithStats[]>([]);
+  const [clientSearch, setClientSearch] = useState('');
+  const [filterNeedsRecovery, setFilterNeedsRecovery] = useState(false);
+  const [isLoadingClients, setIsLoadingClients] = useState(false);
+
+  // Tab 4: Finanzas
+  const [financialReport, setFinancialReport] = useState<FinancialReport | null>(null);
+  const [isLoadingFinances, setIsLoadingFinances] = useState(false);
+
+  // Tab 5: Ajustes
+  const [barberConfig, setBarberConfig] = useState<BarberConfig | null>(null);
+  const [configForm, setConfigForm] = useState<Partial<BarberConfig>>({});
+  const [isSavingConfig, setIsSavingConfig] = useState(false);
+  const [configSuccessMsg, setConfigSuccessMsg] = useState<string | null>(null);
+  const [isSavingBaseLocation, setIsSavingBaseLocation] = useState(false);
+  const [baseLocationSaved, setBaseLocationSaved] = useState(false);
+  const [baseLocationSuccess, setBaseLocationSuccess] = useState<string | null>(null);
+
+  const [allServices, setAllServices] = useState<Service[]>([]);
+  const [isLoadingServices, setIsLoadingServices] = useState(false);
+
+  // Modal for New / Edit Service
+  const [serviceModal, setServiceModal] = useState<{
+    isOpen: boolean;
+    isEditing: boolean;
+    serviceId?: string;
+    name: string;
+    description: string;
+    duration_minutes: number;
+    price: number;
+    active: boolean;
+    error: string | null;
+  }>({
+    isOpen: false,
+    isEditing: false,
+    name: '',
+    description: '',
+    duration_minutes: 45,
+    price: 25000,
+    active: true,
+    error: null,
+  });
+
+  // Toast notification state
+  const [toastMessage, setToastMessage] = useState<{
+    title: string;
+    message: string;
+    type?: 'success' | 'info' | 'error';
+  } | null>(null);
+
+  const showToast = (
+    title: string,
+    message: string,
+    type: 'success' | 'info' | 'error' = 'success'
+  ) => {
+    setToastMessage({ title, message, type });
+    setTimeout(() => setToastMessage(null), 4000);
+  };
+
+  // 1. Contingency: Delay Alert Modal State
+  const [delayModal, setDelayModal] = useState<{
+    isOpen: boolean;
+    appointment: AppointmentWithDetails | null;
+    delayMinutes: number;
+    reasonType: 'clima' | 'trafico' | 'mecanico' | 'personalizado';
+    customReason: string;
+  }>({
+    isOpen: false,
+    appointment: null,
+    delayMinutes: 15,
+    reasonType: 'clima',
+    customReason: '',
+  });
+
+  // 2. Contingency: Cancel Modal State
+  const [cancelModal, setCancelModal] = useState<{
+    isOpen: boolean;
+    appointment: AppointmentWithDetails | null;
+    selectedReason: string;
+    customReason: string;
+    isSubmitting: boolean;
+  }>({
+    isOpen: false,
+    appointment: null,
+    selectedReason: 'Cancelado por el cliente',
+    customReason: '',
+    isSubmitting: false,
+  });
+
+  // 3. Contingency: Reschedule Modal State
+  const [rescheduleModal, setRescheduleModal] = useState<{
+    isOpen: boolean;
+    appointment: AppointmentWithDetails | null;
+    newDate: string;
+    newTime: string;
+    notifyWhatsapp: boolean;
+    isSubmitting: boolean;
+  }>({
+    isOpen: false,
+    appointment: null,
+    newDate: '',
+    newTime: '',
+    notifyWhatsapp: true,
+    isSubmitting: false,
+  });
+
+  // Initialize dates on mount
+  useEffect(() => {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    const today = `${y}-${m}-${d}`;
+    
+    const tomorrowDate = new Date(now);
+    tomorrowDate.setDate(tomorrowDate.getDate() + 1);
+    const ty = tomorrowDate.getFullYear();
+    const tm = String(tomorrowDate.getMonth() + 1).padStart(2, '0');
+    const td = String(tomorrowDate.getDate()).padStart(2, '0');
+    const tomorrow = `${ty}-${tm}-${td}`;
+
+    const month = `${y}-${m}`;
+
+    setTodayStr(today);
+    setSelectedDate(today);
+    setTomorrowStr(tomorrow);
+    setCurrentMonth(month);
+  }, []);
+
+  // Check URL query on mount for direct tab navigation (e.g. /dashboard?tab=ajustes)
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const searchParams = new URLSearchParams(window.location.search);
+      const tabParam = searchParams.get('tab') as DashboardTab;
+      if (tabParam && ['ruta', 'recordatorios', 'clientes', 'finanzas', 'ajustes'].includes(tabParam)) {
+        setActiveTab(tabParam);
+      }
+    }
+  }, []);
+
+  // Fetch appointments when selectedDate changes (Strict Date Filtering + Realtime)
+  useEffect(() => {
+    if (!selectedDate) return;
+    setIsLoadingAppointments(true);
+    getAppointmentsByDate(selectedDate)
+      .then((data) => {
+        // Strict filter to guarantee ONLY selectedDate appointments are stored
+        const filtered = data.filter((a) => a.appointment_date === selectedDate);
+        setAppointments(filtered);
+        setIsLoadingAppointments(false);
+      })
+      .catch((err) => {
+        console.error('Error loading appointments:', err);
+        setIsLoadingAppointments(false);
+      });
+
+    // Realtime listener for selectedDate
+    const channel = supabase
+      .channel(`dashboard-date-${selectedDate}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'appointments',
+          filter: `appointment_date=eq.${selectedDate}`,
+        },
+        () => {
+          getAppointmentsByDate(selectedDate).then((data) => {
+            setAppointments(data.filter((a) => a.appointment_date === selectedDate));
+          });
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [selectedDate]);
+
+  // Load Tab-specific data on tab switch
+  useEffect(() => {
+    if (activeTab === 'recordatorios' && tomorrowStr) {
+      setIsLoadingTomorrow(true);
+      getAppointmentsByDate(tomorrowStr)
+        .then((data) => {
+          setTomorrowAppointments(data);
+          setIsLoadingTomorrow(false);
+        })
+        .catch(() => setIsLoadingTomorrow(false));
+    } else if (activeTab === 'clientes') {
+      setIsLoadingClients(true);
+      getClientsWithStats(clientSearch)
+        .then((data) => {
+          setClients(data);
+          setIsLoadingClients(false);
+        })
+        .catch(() => setIsLoadingClients(false));
+    } else if (activeTab === 'finanzas' && currentMonth) {
+      setIsLoadingFinances(true);
+      getMonthFinancialReport(currentMonth)
+        .then((data) => {
+          setFinancialReport(data);
+          setIsLoadingFinances(false);
+        })
+        .catch(() => setIsLoadingFinances(false));
+    } else if (activeTab === 'ajustes') {
+      setIsLoadingServices(true);
+      Promise.all([getBarberConfig(), getAllServices()])
+        .then(([cfg, svcs]) => {
+          setBarberConfig(cfg);
+          setConfigForm(cfg);
+          setAllServices(svcs);
+          setIsLoadingServices(false);
+        })
+        .catch(() => setIsLoadingServices(false));
+    }
+  }, [activeTab, tomorrowStr, currentMonth]);
+
+  // Handle client search debounce
+  useEffect(() => {
+    if (activeTab !== 'clientes') return;
+    const timeout = setTimeout(() => {
+      getClientsWithStats(clientSearch).then(setClients);
+    }, 300);
+    return () => clearTimeout(timeout);
+  }, [clientSearch, activeTab]);
+
+  // Base URL for tracking links
+  const baseUrl = typeof window !== 'undefined' ? window.location.origin : 'https://barberruta.app';
+
+  // =========================================================================
+  // ACTIONS: Workflow & WhatsApp Triggers
+  // =========================================================================
+
+  const handleActionAlistando = async (app: AppointmentWithDetails) => {
+    setActionLoadingId(app.id);
+    const success = await updateAppointmentStatus(app.id, 'alistando');
+    setActionLoadingId(null);
+
+    if (success) {
+      setAppointments((prev) =>
+        prev.map((a) => (a.id === app.id ? { ...a, status: 'alistando' } : a))
+      );
+
+      const trackingUrl = `${baseUrl}/track/${app.tracking_token}`;
+      const msg = encodeURIComponent(
+        `¡Hola ${app.client.full_name}! Ya estoy alistando y desinfectando mis herramientas para ir a tu domicilio. Puedes ver el estado en vivo aquí: ${trackingUrl}`
+      );
+      window.open(`https://wa.me/57${app.client.phone.slice(-10)}?text=${msg}`, '_blank');
+    }
+  };
+
+  const handleActionEnCamino = async (app: AppointmentWithDetails) => {
+    setActionLoadingId(app.id);
+
+    // Get current GPS position or fallback
+    let coords: { lat: number; lng: number } | undefined = undefined;
+
+    if (navigator.geolocation) {
+      try {
+        const pos = await new Promise<GeolocationPosition>((resolve, reject) => {
+          navigator.geolocation.getCurrentPosition(resolve, reject, { timeout: 6000 });
+        });
+        coords = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+      } catch (err) {
+        console.warn('Geolocation capture failed, using fallback.');
+      }
+    }
+
+    const success = await updateAppointmentStatus(app.id, 'en_camino', coords);
+    setActionLoadingId(null);
+
+    if (success) {
+      setAppointments((prev) =>
+        prev.map((a) => (a.id === app.id ? { ...a, status: 'en_camino' } : a))
+      );
+
+      const trackingUrl = `${baseUrl}/track/${app.tracking_token}`;
+      const msg = encodeURIComponent(
+        `¡Voy en camino a tu ubicación! 🛵 Llego en aprox. ${app.travel_time_minutes} min. Sigue mi recorrido aquí: ${trackingUrl}`
+      );
+      window.open(`https://wa.me/57${app.client.phone.slice(-10)}?text=${msg}`, '_blank');
+    }
+  };
+
+  const handleActionEnSitio = async (app: AppointmentWithDetails) => {
+    setActionLoadingId(app.id);
+    const success = await updateAppointmentStatus(app.id, 'en_sitio');
+    setActionLoadingId(null);
+
+    if (success) {
+      setAppointments((prev) =>
+        prev.map((a) => (a.id === app.id ? { ...a, status: 'en_sitio' } : a))
+      );
+
+      const msg = encodeURIComponent(
+        `¡Hola ${app.client.full_name}! Ya estoy afuera de tu domicilio. 📍`
+      );
+      window.open(`https://wa.me/57${app.client.phone.slice(-10)}?text=${msg}`, '_blank');
+    }
+  };
+
+  const handleActionCompletada = (app: AppointmentWithDetails) => {
+    const total = Number(app.price || 0);
+    setClosureModal({
+      isOpen: true,
+      appointment: app,
+      paymentMethod: 'efectivo',
+      cashAmount: total,
+      transferAmount: 0,
+      error: null,
+    });
+  };
+
+  const handleConfirmServiceClosure = async () => {
+    if (!closureModal.appointment) return;
+    const app = closureModal.appointment;
+    const total = Number(app.price || 0);
+
+    if (closureModal.paymentMethod === 'mixto') {
+      const sum = closureModal.cashAmount + closureModal.transferAmount;
+      if (sum !== total) {
+        setClosureModal((prev) => ({
+          ...prev,
+          error: `La suma de efectivo y transferencia (${formatCOP(sum)}) debe ser exactamente igual al total del servicio (${formatCOP(total)}).`,
+        }));
+        return;
+      }
+    }
+
+    setActionLoadingId(app.id);
+    const success = await completeAppointment(app.id, app.client_id, {
+      payment_method: closureModal.paymentMethod,
+      cash_amount: closureModal.cashAmount,
+      transfer_amount: closureModal.transferAmount,
+    });
+    setActionLoadingId(null);
+
+    if (success) {
+      setAppointments((prev) =>
+        prev.map((a) =>
+          a.id === app.id
+            ? {
+                ...a,
+                status: 'completada',
+                payment_method: closureModal.paymentMethod,
+                cash_amount: closureModal.cashAmount,
+                transfer_amount: closureModal.transferAmount,
+              }
+            : a
+        )
+      );
+
+      closeClosureModal();
+
+      // Refresh financial report if viewed or for the active month
+      if (currentMonth) {
+        getMonthFinancialReport(currentMonth).then(setFinancialReport);
+      }
+    }
+  };
+
+  const handleActionNoAsistio = (app: AppointmentWithDetails) => {
+    setConfirmModal({
+      isOpen: true,
+      title: '¿Registrar Inasistencia?',
+      message: `¿Confirmas marcar inasistencia para ${app.client.full_name}? Se registrará una penalización en su historial de cliente.`,
+      confirmText: 'Marcar No Asistió',
+      variant: 'danger',
+      onConfirm: async () => {
+        closeConfirmModal();
+        setActionLoadingId(app.id);
+        const success = await markNoShowAppointment(app.id, app.client_id);
+        setActionLoadingId(null);
+
+        if (success) {
+          setAppointments((prev) =>
+            prev.map((a) => (a.id === app.id ? { ...a, status: 'no_asistio' } : a))
+          );
+        }
+      },
+    });
+  };
+
+  // --- Contingency Handlers (Fase 9: Clima/Tráfico, Cancelación y Reprogramación) ---
+  const getTomorrowDateString = (baseDateStr: string) => {
+    if (!baseDateStr) return tomorrowStr;
+    const [y, m, d] = baseDateStr.split('-').map(Number);
+    const next = new Date(y, m - 1, d + 1);
+    const yy = next.getFullYear();
+    const mm = String(next.getMonth() + 1).padStart(2, '0');
+    const dd = String(next.getDate()).padStart(2, '0');
+    return `${yy}-${mm}-${dd}`;
+  };
+
+  const getDelayMessageText = (modal: typeof delayModal) => {
+    if (!modal.appointment) return '';
+    const clientName = modal.appointment.client.full_name;
+    const time = modal.appointment.start_time.slice(0, 5);
+    const mins = modal.delayMinutes;
+    let reasonText = 'las fuertes lluvias y condiciones del clima';
+    if (modal.reasonType === 'trafico') {
+      reasonText = 'congestión y tráfico pesado en la vía';
+    } else if (modal.reasonType === 'mecanico') {
+      reasonText = 'un pequeño inconveniente mecánico en la moto';
+    }
+    if (modal.customReason.trim()) {
+      reasonText += ` (${modal.customReason.trim()})`;
+    }
+    return `¡Hola ${clientName}! Te escribe tu barbero de BarberRuta 🛵. Debido a ${reasonText}, tendré un retraso estimado de aprox. ${mins} minutos para tu cita de las ${time}. ¡Ya voy en camino y te mantengo al tanto! Gracias por tu paciencia y comprensión.`;
+  };
+
+  const handleOpenDelayModal = (app: AppointmentWithDetails) => {
+    setDelayModal({
+      isOpen: true,
+      appointment: app,
+      delayMinutes: 15,
+      reasonType: 'clima',
+      customReason: '',
+    });
+  };
+
+  const handleSendDelayWhatsApp = () => {
+    if (!delayModal.appointment) return;
+    const app = delayModal.appointment;
+    const msg = encodeURIComponent(getDelayMessageText(delayModal));
+    window.open(`https://wa.me/57${app.client.phone.slice(-10)}?text=${msg}`, '_blank');
+    setDelayModal((prev) => ({ ...prev, isOpen: false }));
+    showToast('Aviso de Retraso Preparado', 'Se abrió WhatsApp con el mensaje listo para enviar al cliente.');
+  };
+
+  const handleOpenCancelModal = (app: AppointmentWithDetails) => {
+    setCancelModal({
+      isOpen: true,
+      appointment: app,
+      selectedReason: 'Cancelado por el cliente',
+      customReason: '',
+      isSubmitting: false,
+    });
+  };
+
+  const handleConfirmCancelAppointment = async () => {
+    if (!cancelModal.appointment) return;
+    const app = cancelModal.appointment;
+    const finalReason =
+      cancelModal.selectedReason === 'Otro motivo'
+        ? cancelModal.customReason.trim() || 'Cancelada por el cliente'
+        : cancelModal.selectedReason;
+
+    setCancelModal((prev) => ({ ...prev, isSubmitting: true }));
+    const success = await cancelAppointment(app.id, finalReason);
+    setCancelModal((prev) => ({ ...prev, isSubmitting: false, isOpen: false }));
+
+    if (success) {
+      setAppointments((prev) =>
+        prev.map((a) =>
+          a.id === app.id
+            ? {
+                ...a,
+                status: 'cancelada',
+                notes: `Cancelada: ${finalReason}`,
+                cancellation_reason: finalReason,
+              }
+            : a
+        )
+      );
+      showToast('Cita Cancelada', `La cita de ${app.client.full_name} fue marcada como cancelada.`);
+      if (currentMonth) {
+        getMonthFinancialReport(currentMonth).then(setFinancialReport);
+      }
+    } else {
+      showToast('Error al Cancelar', 'No se pudo actualizar el estado de la cita en la base de datos.', 'error');
+    }
+  };
+
+  const handleOpenRescheduleModal = (app: AppointmentWithDetails) => {
+    setRescheduleModal({
+      isOpen: true,
+      appointment: app,
+      newDate: app.appointment_date,
+      newTime: app.start_time.slice(0, 5),
+      notifyWhatsapp: true,
+      isSubmitting: false,
+    });
+  };
+
+  const handleConfirmRescheduleAppointment = async () => {
+    if (!rescheduleModal.appointment || !rescheduleModal.newDate || !rescheduleModal.newTime) return;
+    const app = rescheduleModal.appointment;
+    const newDate = rescheduleModal.newDate;
+    const newTime = rescheduleModal.newTime;
+
+    setRescheduleModal((prev) => ({ ...prev, isSubmitting: true }));
+    const success = await rescheduleAppointment(
+      app.id,
+      newDate,
+      newTime,
+      app.service.duration_minutes
+    );
+    setRescheduleModal((prev) => ({ ...prev, isSubmitting: false, isOpen: false }));
+
+    if (success) {
+      if (rescheduleModal.notifyWhatsapp) {
+        const msg = encodeURIComponent(
+          `¡Hola ${app.client.full_name}! Tu cita con BarberRuta ha sido reprogramada con éxito para el día ${newDate} a las ${newTime.slice(0, 5)}. ¡Te esperamos!`
+        );
+        window.open(`https://wa.me/57${app.client.phone.slice(-10)}?text=${msg}`, '_blank');
+      }
+
+      if (newDate !== selectedDate) {
+        setAppointments((prev) => prev.filter((a) => a.id !== app.id));
+        showToast(
+          'Cita Reprogramada',
+          `La cita de ${app.client.full_name} se movió para el ${newDate} a las ${newTime}.`
+        );
+      } else {
+        setAppointments((prev) =>
+          [...prev.map((a) => (a.id === app.id ? { ...a, start_time: `${newTime}:00`, status: 'confirmada' as AppointmentStatus } : a))]
+            .sort((x, y) => x.start_time.localeCompare(y.start_time))
+        );
+        showToast(
+          'Horario Actualizado',
+          `La cita de ${app.client.full_name} se reprogramó para las ${newTime}.`
+        );
+      }
+    } else {
+      showToast('Error al Reprogramar', 'No se pudo reprogramar la cita en la base de datos.', 'error');
+    }
+  };
+
+  const handleSendReminder = async (app: AppointmentWithDetails) => {
+    const trackingUrl = `${baseUrl}/track/${app.tracking_token}`;
+    const msg = encodeURIComponent(
+      `Hola ${app.client.full_name}, te recuerdo tu cita de barbería a domicilio mañana a las ${app.start_time.slice(0, 5)} (${app.service.name}). Si no puedes recibirnos, avísanos con tiempo para reasignar el espacio. Tracking: ${trackingUrl}`
+    );
+
+    await markWhatsAppNotified(app.id);
+    setTomorrowAppointments((prev) =>
+      prev.map((a) => (a.id === app.id ? { ...a, whatsapp_notified: true } : a))
+    );
+
+    window.open(`https://wa.me/57${app.client.phone.slice(-10)}?text=${msg}`, '_blank');
+  };
+
+  const handleSendRecovery = (client: ClientWithStats) => {
+    const msg = encodeURIComponent(
+      `¡Hola ${client.full_name}! Hace tiempo no pasamos a dejarte al 100%. 💈 ¿Te agendamos un espacio a domicilio esta semana?`
+    );
+    window.open(`https://wa.me/57${client.phone.slice(-10)}?text=${msg}`, '_blank');
+  };
+
+  // --- Handlers for Tab 5: Ajustes ---
+  const handleSaveConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!barberConfig?.id) return;
+    setIsSavingConfig(true);
+    setConfigSuccessMsg(null);
+
+    const res = await updateBarberConfig(barberConfig.id, configForm);
+    setIsSavingConfig(false);
+
+    if (res.success && res.data) {
+      setBarberConfig(res.data);
+      setConfigSuccessMsg('✓ ¡Configuración operativa guardada en Supabase!');
+      setTimeout(() => setConfigSuccessMsg(null), 3500);
+    }
+  };
+
+  const handleSaveBaseLocation = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!barberConfig?.id) return;
+    setIsSavingBaseLocation(true);
+    setBaseLocationSuccess(null);
+
+    const baseAddress = configForm.base_address?.trim() || 'Casa Principal';
+    const baseLat = Number(configForm.base_lat ?? 8.7509);
+    const baseLng = Number(configForm.base_lng ?? -75.8814);
+
+    const res = await updateBarberConfig(barberConfig.id, {
+      base_address: baseAddress,
+      base_lat: baseLat,
+      base_lng: baseLng,
+    });
+    setIsSavingBaseLocation(false);
+
+    if (res.success && res.data) {
+      setBarberConfig(res.data);
+      setConfigForm((prev) => ({
+        ...prev,
+        base_address: res.data!.base_address,
+        base_lat: res.data!.base_lat,
+        base_lng: res.data!.base_lng,
+      }));
+      setBaseLocationSaved(true);
+      setBaseLocationSuccess('¡Ubicación base y coordenadas guardadas con éxito!');
+      setTimeout(() => {
+        setBaseLocationSaved(false);
+        setBaseLocationSuccess(null);
+      }, 3000);
+    }
+  };
+
+  const handleToggleService = async (service: Service) => {
+    const newActive = !service.active;
+    const success = await toggleServiceActive(service.id, newActive);
+    if (success) {
+      setAllServices((prev) =>
+        prev.map((s) => (s.id === service.id ? { ...s, active: newActive } : s))
+      );
+    }
+  };
+
+  const handleOpenNewServiceModal = () => {
+    setServiceModal({
+      isOpen: true,
+      isEditing: false,
+      name: '',
+      description: '',
+      duration_minutes: 45,
+      price: 25000,
+      active: true,
+      error: null,
+    });
+  };
+
+  const handleOpenEditServiceModal = (service: Service) => {
+    setServiceModal({
+      isOpen: true,
+      isEditing: true,
+      serviceId: service.id,
+      name: service.name,
+      description: service.description || '',
+      duration_minutes: service.duration_minutes,
+      price: service.price,
+      active: service.active,
+      error: null,
+    });
+  };
+
+  const handleDeleteServiceClick = (service: Service) => {
+    setConfirmModal({
+      isOpen: true,
+      title: '¿Eliminar Servicio?',
+      message: `¿Estás seguro de que deseas eliminar permanentemente el servicio "${service.name}"? Los clientes ya no podrán seleccionarlo para agendar.`,
+      confirmText: 'Sí, Eliminar',
+      variant: 'danger',
+      onConfirm: async () => {
+        closeConfirmModal();
+        const res = await deleteService(service.id);
+        if (res.success) {
+          setAllServices((prev) => prev.filter((s) => s.id !== service.id));
+        } else {
+          setConfirmModal({
+            isOpen: true,
+            title: 'No se pudo eliminar el servicio',
+            message:
+              res.error ||
+              'El servicio no pudo ser eliminado porque tiene citas registradas en el historial. Te sugerimos pausarlo/desactivarlo para que no aparezca en agendamientos futuros.',
+            confirmText: 'Entendido',
+            variant: 'warning',
+            onConfirm: closeConfirmModal,
+          });
+        }
+      },
+    });
+  };
+
+  const handleSaveServiceModal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!serviceModal.name.trim()) {
+      setServiceModal((prev) => ({ ...prev, error: 'Por favor ingresa un nombre para el servicio.' }));
+      return;
+    }
+    if (serviceModal.duration_minutes <= 0) {
+      setServiceModal((prev) => ({ ...prev, error: 'La duración debe ser mayor a 0 minutos.' }));
+      return;
+    }
+    if (serviceModal.price < 0) {
+      setServiceModal((prev) => ({ ...prev, error: 'El precio no puede ser negativo.' }));
+      return;
+    }
+
+    if (serviceModal.isEditing && serviceModal.serviceId) {
+      const res = await updateService(serviceModal.serviceId, {
+        name: serviceModal.name,
+        description: serviceModal.description || null,
+        duration_minutes: serviceModal.duration_minutes,
+        price: serviceModal.price,
+        active: serviceModal.active,
+      });
+
+      if (res.success && res.service) {
+        setAllServices((prev) =>
+          prev.map((s) => (s.id === res.service!.id ? res.service! : s))
+        );
+        setServiceModal((prev) => ({ ...prev, isOpen: false }));
+      } else {
+        setServiceModal((prev) => ({ ...prev, error: res.error || 'Error al actualizar servicio.' }));
+      }
+    } else {
+      const res = await createService({
+        name: serviceModal.name,
+        description: serviceModal.description || undefined,
+        duration_minutes: serviceModal.duration_minutes,
+        price: serviceModal.price,
+        active: serviceModal.active,
+      });
+
+      if (res.success && res.service) {
+        setAllServices((prev) => [...prev, res.service!]);
+        setServiceModal((prev) => ({ ...prev, isOpen: false }));
+      } else {
+        setServiceModal((prev) => ({ ...prev, error: res.error || 'Error al crear servicio.' }));
+      }
+    }
+  };
+
+  // Day Stats Calculation
+  const dayStats = useMemo(() => {
+    let completed = 0;
+    let travelMins = 0;
+    let projectedRev = 0;
+    let noShows = 0;
+
+    for (const a of appointments) {
+      if (a.status !== 'cancelada') {
+        travelMins += a.travel_time_minutes || 0;
+        projectedRev += Number(a.price || 0);
+      }
+      if (a.status === 'completada') completed++;
+      if (a.status === 'no_asistio') noShows++;
+    }
+
+    return {
+      total: appointments.length,
+      completed,
+      travelMins,
+      projectedRev,
+      noShows,
+    };
+  }, [appointments]);
+
+  // Split appointments into Active (Pending/In Progress) vs Finished (Completed/No-Show/Cancelled)
+  const activeAppointments = useMemo(
+    () => appointments.filter((a) => a.status !== 'completada' && a.status !== 'no_asistio' && a.status !== 'cancelada'),
+    [appointments]
+  );
+
+  const finishedAppointments = useMemo(
+    () => appointments.filter((a) => a.status === 'completada' || a.status === 'no_asistio' || a.status === 'cancelada'),
+    [appointments]
+  );
+
+  // Filtered clients for recovery
+  const displayedClients = useMemo(() => {
+    if (!filterNeedsRecovery) return clients;
+    return clients.filter((c) => c.needsRecovery);
+  }, [clients, filterNeedsRecovery]);
+
+  const renderAppointmentCard = (app: AppointmentWithDetails) => {
+    const isCompleted = app.status === 'completada';
+    const isNoShow = app.status === 'no_asistio';
+    const isCancelled = app.status === 'cancelada';
+    const isFinished = isCompleted || isNoShow || isCancelled;
+    const isActionLoading = actionLoadingId === app.id;
+    const stopIndex = appointments.findIndex((x) => x.id === app.id);
+
+    const googleMapsUrl = `https://www.google.com/maps/dir/?api=1&destination=${app.client.lat},${app.client.lng}`;
+    const trackingUrl = `${baseUrl}/track/${app.tracking_token}`;
+
+    return (
+      <div
+        key={app.id}
+        className={`bg-neutral-900/90 border rounded-3xl p-5 sm:p-6 shadow-xl transition-all space-y-4 ${
+          isCompleted
+            ? 'border-emerald-500/30 opacity-75'
+            : isNoShow
+            ? 'border-rose-500/30 opacity-60'
+            : isCancelled
+            ? 'border-neutral-800 opacity-60 bg-neutral-950/60'
+            : 'border-neutral-800 hover:border-neutral-700'
+        }`}
+      >
+        {/* Header: Stop index, Time, Travel Time, Status */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-800/80 pb-3">
+          <div className="flex items-center gap-2.5">
+            <span className="w-7 h-7 rounded-xl bg-amber-500/20 text-amber-400 font-extrabold text-xs flex items-center justify-center border border-amber-500/30">
+              #{stopIndex >= 0 ? stopIndex + 1 : 1}
+            </span>
+            <div className="flex items-center gap-2">
+              <span className="text-base font-extrabold text-white">
+                {app.start_time.slice(0, 5)} - {app.end_time.slice(0, 5)}
+              </span>
+              <span className="px-2.5 py-0.5 rounded-lg bg-blue-500/10 text-blue-400 border border-blue-500/20 text-[11px] font-mono flex items-center gap-1">
+                🛵 ~{app.travel_time_minutes} min viaje
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            {isCompleted && app.payment_method && (
+              <span className="px-2 py-0.5 rounded-lg bg-neutral-800 text-[10px] font-semibold text-neutral-300 border border-neutral-700">
+                {app.payment_method === 'efectivo'
+                  ? '💵 Efectivo'
+                  : app.payment_method === 'transferencia'
+                  ? '📱 Transferencia'
+                  : '🔀 Mixto'}
+              </span>
+            )}
+            <span
+              className={`px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wider ${
+                app.status === 'completada'
+                  ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
+                  : app.status === 'no_asistio'
+                  ? 'bg-rose-500/20 text-rose-400 border border-rose-500/30'
+                  : app.status === 'cancelada'
+                  ? 'bg-neutral-800 text-neutral-400 border border-neutral-700'
+                  : app.status === 'en_camino'
+                  ? 'bg-blue-500/20 text-blue-400 border border-blue-500/30 animate-pulse'
+                  : 'bg-amber-500/20 text-amber-400 border border-amber-500/30'
+              }`}
+            >
+              {app.status === 'cancelada' ? '❌ Cancelada' : app.status}
+            </span>
+          </div>
+        </div>
+
+        {/* Client & Service Info */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+          <div className="sm:col-span-2 space-y-1">
+            <div className="flex items-center gap-2">
+              <span className="text-sm font-bold text-white">{app.client.full_name}</span>
+              <span className="text-neutral-400 font-mono">({app.client.phone})</span>
+            </div>
+            <div className="text-neutral-300 flex items-start gap-1.5">
+              <MapPin className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+              <span>
+                {app.client.address_text}
+                {app.client.address_reference && (
+                  <span className="text-neutral-500 ml-1">
+                    • Ref: {app.client.address_reference}
+                  </span>
+                )}
+              </span>
+            </div>
+          </div>
+
+          <div className="sm:text-right space-y-0.5">
+            <div className="font-semibold text-neutral-200">{app.service.name}</div>
+            <div className="text-sm font-bold text-emerald-400">
+              {formatCOP(app.price)}
+            </div>
+            <div className="text-[11px] text-neutral-500">
+              Duración: {app.service.duration_minutes} min
+            </div>
+          </div>
+        </div>
+
+        {/* Motivo de Cancelación / Detalle si aplica */}
+        {(isCancelled || isNoShow) && app.notes && (
+          <div className="text-[11px] text-neutral-400 bg-neutral-950/80 border border-neutral-800 px-3 py-1.5 rounded-xl flex items-center gap-1.5">
+            <span className="font-semibold text-neutral-300">Detalle:</span>
+            <span>{app.notes}</span>
+          </div>
+        )}
+
+        {/* Navigation button */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-neutral-800/60">
+          <a
+            href={googleMapsUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="px-3.5 py-2 rounded-xl bg-neutral-950 border border-neutral-800 hover:border-amber-500/50 text-xs font-semibold text-amber-400 flex items-center gap-1.5 transition"
+          >
+            <Compass className="w-3.5 h-3.5" />
+            Ir con Google Maps / Waze
+          </a>
+
+          <Link
+            href={`/track/${app.tracking_token}`}
+            target="_blank"
+            className="px-3 py-1.5 rounded-xl bg-neutral-950 border border-neutral-800 text-[11px] text-neutral-400 hover:text-white flex items-center gap-1 transition"
+          >
+            <ExternalLink className="w-3 h-3" />
+            Ver tracking cliente
+          </Link>
+        </div>
+
+        {/* CONTINGENCY & RETRASOS / REPROGRAMACIÓN / CANCELACIÓN */}
+        {!isFinished && (
+          <div className="pt-2 border-t border-neutral-800/60 space-y-1.5">
+            <span className="text-[10px] font-bold text-neutral-500 uppercase tracking-wider block">
+              Contingencia & Imprevistos:
+            </span>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              {/* 1. Delay Alert Button */}
+              <button
+                type="button"
+                onClick={() => handleOpenDelayModal(app)}
+                className="py-2 px-3 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 text-amber-400 text-xs font-semibold flex items-center justify-center gap-1.5 transition shadow-sm"
+              >
+                <CloudRain className="w-3.5 h-3.5 shrink-0" />
+                <span>Aviso Retraso (+15/+30m)</span>
+              </button>
+
+              {/* 2. Quick Reschedule */}
+              <button
+                type="button"
+                onClick={() => handleOpenRescheduleModal(app)}
+                className="py-2 px-3 rounded-xl bg-neutral-800 hover:bg-neutral-700 border border-neutral-700/60 text-blue-300 text-xs font-semibold flex items-center justify-center gap-1.5 transition"
+              >
+                <CalendarClock className="w-3.5 h-3.5 shrink-0" />
+                <span>Reprogramar</span>
+              </button>
+
+              {/* 3. Quick Cancel */}
+              <button
+                type="button"
+                onClick={() => handleOpenCancelModal(app)}
+                className="py-2 px-3 rounded-xl bg-neutral-800 hover:bg-rose-950/70 border border-neutral-700/60 hover:border-rose-800/60 text-rose-400 text-xs font-semibold flex items-center justify-center gap-1.5 transition"
+              >
+                <Ban className="w-3.5 h-3.5 shrink-0" />
+                <span>Cancelar Cita</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* STATE MACHINE WORKFLOW BUTTONS */}
+        {!isFinished && (
+          <div className="pt-2 border-t border-neutral-800/60 space-y-2">
+            <span className="text-[11px] font-bold text-neutral-400 uppercase tracking-wider block">
+              Acciones de Ruta (Máquina de Estados + WhatsApp):
+            </span>
+
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+              {/* 1. Alistando */}
+              <button
+                type="button"
+                disabled={isActionLoading}
+                onClick={() => handleActionAlistando(app)}
+                className={`py-2 px-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition ${
+                  app.status === 'alistando'
+                    ? 'bg-amber-500 text-neutral-950 font-bold'
+                    : 'bg-neutral-800 hover:bg-neutral-700 text-neutral-200'
+                }`}
+              >
+                <Wrench className="w-3.5 h-3.5" />
+                🛠️ Alistando
+              </button>
+
+              {/* 2. En Camino */}
+              <button
+                type="button"
+                disabled={isActionLoading}
+                onClick={() => handleActionEnCamino(app)}
+                className={`py-2 px-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition ${
+                  app.status === 'en_camino'
+                    ? 'bg-blue-500 text-white font-bold'
+                    : 'bg-neutral-800 hover:bg-neutral-700 text-blue-300'
+                }`}
+              >
+                <Navigation className="w-3.5 h-3.5" />
+                🛵 En Camino
+              </button>
+
+              {/* 3. En Sitio */}
+              <button
+                type="button"
+                disabled={isActionLoading}
+                onClick={() => handleActionEnSitio(app)}
+                className={`py-2 px-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition ${
+                  app.status === 'en_sitio'
+                    ? 'bg-emerald-500 text-neutral-950 font-bold'
+                    : 'bg-neutral-800 hover:bg-neutral-700 text-emerald-300'
+                }`}
+              >
+                <MapPin className="w-3.5 h-3.5" />
+                📍 En Sitio
+              </button>
+
+              {/* 4. Completar */}
+              <button
+                type="button"
+                disabled={isActionLoading}
+                onClick={() => handleActionCompletada(app)}
+                className="py-2 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition shadow-sm"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                ✅ Atendido
+              </button>
+
+              {/* 5. No Asistio */}
+              <button
+                type="button"
+                disabled={isActionLoading}
+                onClick={() => handleActionNoAsistio(app)}
+                className="py-2 px-2.5 rounded-xl bg-rose-950/80 hover:bg-rose-900 border border-rose-800/80 text-rose-300 font-semibold text-xs flex items-center justify-center gap-1.5 transition"
+              >
+                <XCircle className="w-3.5 h-3.5" />
+                ❌ No Asistió
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <div className="min-h-screen bg-neutral-950 text-neutral-100 flex flex-col pb-20 sm:pb-8">
+      {/* Top Header */}
+      <header className="border-b border-neutral-800 bg-neutral-900/60 backdrop-blur px-4 py-3.5 sticky top-0 z-30">
+        <div className="max-w-3xl mx-auto flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <Link
+              href="/"
+              className="w-9 h-9 rounded-2xl bg-amber-500/10 text-amber-400 flex items-center justify-center font-bold text-lg border border-amber-500/30 hover:scale-105 transition"
+            >
+              ✂️
+            </Link>
+            <div>
+              <h1 className="text-base sm:text-lg font-bold tracking-tight text-white flex items-center gap-2">
+                BarberRuta <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/20 font-semibold">Panel Barbero</span>
+              </h1>
+              <p className="text-[10px] text-neutral-400">Rutas en moto, estados y finanzas</p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <Link
+              href="/agendar"
+              className="hidden sm:inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-neutral-950 text-xs font-bold transition shadow-md shadow-amber-500/20"
+            >
+              + Nueva Cita
+            </Link>
+            <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+              En servicio
+            </span>
+
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 hover:border-rose-500/40 text-neutral-300 hover:text-rose-400 text-xs font-semibold transition shadow-sm"
+              title="Cerrar sesión"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>Salir</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Navigation Tabs (Top & Mobile-friendly) */}
+      <div className="border-b border-neutral-800 bg-neutral-900/40 px-4 sticky top-[61px] z-20 backdrop-blur">
+        <div className="max-w-3xl mx-auto flex items-center gap-1.5 overflow-x-auto py-2 scrollbar-none">
+          <button
+            type="button"
+            onClick={() => setActiveTab('ruta')}
+            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+              activeTab === 'ruta'
+                ? 'bg-amber-500 text-neutral-950 shadow-md shadow-amber-500/20'
+                : 'text-neutral-400 hover:text-white hover:bg-neutral-800/60'
+            }`}
+          >
+            <Navigation className="w-3.5 h-3.5" />
+            Ruta ({dayStats.total})
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('recordatorios')}
+            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+              activeTab === 'recordatorios'
+                ? 'bg-amber-500 text-neutral-950 shadow-md shadow-amber-500/20'
+                : 'text-neutral-400 hover:text-white hover:bg-neutral-800/60'
+            }`}
+          >
+            <BellRing className="w-3.5 h-3.5" />
+            Recordatorios
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('clientes')}
+            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+              activeTab === 'clientes'
+                ? 'bg-amber-500 text-neutral-950 shadow-md shadow-amber-500/20'
+                : 'text-neutral-400 hover:text-white hover:bg-neutral-800/60'
+            }`}
+          >
+            <Users className="w-3.5 h-3.5" />
+            Clientes
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('finanzas')}
+            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+              activeTab === 'finanzas'
+                ? 'bg-amber-500 text-neutral-950 shadow-md shadow-amber-500/20'
+                : 'text-neutral-400 hover:text-white hover:bg-neutral-800/60'
+            }`}
+          >
+            <TrendingUp className="w-3.5 h-3.5" />
+            Finanzas
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('ajustes')}
+            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+              activeTab === 'ajustes'
+                ? 'bg-amber-500 text-neutral-950 shadow-md shadow-amber-500/20'
+                : 'text-neutral-400 hover:text-white hover:bg-neutral-800/60'
+            }`}
+          >
+            <Settings className="w-3.5 h-3.5" />
+            Ajustes
+          </button>
+        </div>
+      </div>
+
+      {/* Main Content Area (Pocket-Friendly Centered Layout) */}
+      <main className="max-w-3xl w-full mx-auto px-4 py-5 space-y-5 flex-1">
+        {/* ================================================================= */}
+        {/* TAB 1: RUTA DE HOY                                                */}
+        {/* ================================================================= */}
+        {activeTab === 'ruta' && (
+          <div className="space-y-6">
+            {/* Date filter bar */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-neutral-900/80 border border-neutral-800 rounded-2xl p-4 shadow-sm">
+              <div className="flex items-center gap-3">
+                <Calendar className="w-5 h-5 text-amber-400" />
+                <div>
+                  <h2 className="text-sm font-bold text-white">Agenda Operativa</h2>
+                  <p className="text-xs text-neutral-400">Selecciona la fecha para revisar la ruta</p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSelectedDate(todayStr)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition ${
+                    selectedDate === todayStr
+                      ? 'bg-amber-500/20 border border-amber-500/40 text-amber-400'
+                      : 'bg-neutral-800 text-neutral-300 hover:bg-neutral-700'
+                  }`}
+                >
+                  Hoy
+                </button>
+                <input
+                  type="date"
+                  value={selectedDate}
+                  onChange={(e) => setSelectedDate(e.target.value)}
+                  className="px-3 py-1.5 bg-neutral-950 border border-neutral-800 rounded-xl text-xs text-neutral-200 focus:outline-none focus:border-amber-500"
+                />
+              </div>
+            </div>
+
+            {/* Quick Metrics Cards */}
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+              <div className="bg-neutral-900/90 border border-neutral-800 rounded-2xl p-4">
+                <div className="flex items-center justify-between text-neutral-400 mb-1">
+                  <span className="text-xs font-medium">Citas Hoy</span>
+                  <Calendar className="w-3.5 h-3.5 text-amber-400" />
+                </div>
+                <div className="text-xl sm:text-2xl font-bold text-white">{dayStats.total}</div>
+                <p className="text-[11px] text-neutral-500 mt-0.5">{dayStats.completed} completadas</p>
+              </div>
+
+              <div className="bg-neutral-900/90 border border-neutral-800 rounded-2xl p-4">
+                <div className="flex items-center justify-between text-neutral-400 mb-1">
+                  <span className="text-xs font-medium">Tiempo en Moto</span>
+                  <Clock className="w-3.5 h-3.5 text-blue-400" />
+                </div>
+                <div className="text-xl sm:text-2xl font-bold text-white">{dayStats.travelMins} min</div>
+                <p className="text-[11px] text-neutral-500 mt-0.5">Calculado con OSRM</p>
+              </div>
+
+              <div className="bg-neutral-900/90 border border-neutral-800 rounded-2xl p-4">
+                <div className="flex items-center justify-between text-neutral-400 mb-1">
+                  <span className="text-xs font-medium">Proyectado</span>
+                  <DollarSign className="w-3.5 h-3.5 text-emerald-400" />
+                </div>
+                <div className="text-lg sm:text-2xl font-bold text-emerald-400 truncate">
+                  {formatCOP(dayStats.projectedRev)}
+                </div>
+                <p className="text-[11px] text-neutral-500 mt-0.5">Tarifa total del día</p>
+              </div>
+
+              <div className="bg-neutral-900/90 border border-neutral-800 rounded-2xl p-4">
+                <div className="flex items-center justify-between text-neutral-400 mb-1">
+                  <span className="text-xs font-medium">No-Shows</span>
+                  <AlertTriangle className="w-3.5 h-3.5 text-rose-400" />
+                </div>
+                <div className="text-xl sm:text-2xl font-bold text-rose-400">{dayStats.noShows}</div>
+                <p className="text-[11px] text-neutral-500 mt-0.5">Inasistencias registradas</p>
+              </div>
+            </div>
+
+            {/* List of Appointments */}
+            <div className="space-y-4">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                  <Navigation className="w-4 h-4 text-amber-400" />
+                  Ruta del Día ({activeAppointments.length} pendiente{activeAppointments.length === 1 ? '' : 's'} • {appointments.length} total)
+                </h3>
+                <span className="text-[11px] text-neutral-400">Orden cronológico</span>
+              </div>
+
+              {isLoadingAppointments ? (
+                <div className="py-12 text-center text-neutral-400 space-y-2 bg-neutral-900/40 rounded-3xl border border-neutral-800">
+                  <Navigation className="w-6 h-6 text-amber-400 animate-spin mx-auto" />
+                  <p className="text-xs">Cargando ruta de citas...</p>
+                </div>
+              ) : appointments.length === 0 ? (
+                <div className="py-12 text-center text-neutral-500 bg-neutral-900/40 rounded-3xl border border-dashed border-neutral-800 p-6 space-y-3">
+                  <Calendar className="w-8 h-8 text-neutral-600 mx-auto" />
+                  <p className="text-sm font-semibold text-neutral-300">No hay citas agendadas para esta fecha</p>
+                  <Link
+                    href="/agendar"
+                    className="inline-block px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-neutral-950 text-xs font-bold transition"
+                  >
+                    Agendar una Cita Ahora
+                  </Link>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {/* Citas Activas / En Curso (Prioridad Superior en la Pantalla) */}
+                  {activeAppointments.length > 0 ? (
+                    <div className="space-y-4">
+                      {activeAppointments.map((app) => renderAppointmentCard(app))}
+                    </div>
+                  ) : (
+                    <div className="p-6 rounded-3xl bg-neutral-900/60 border border-emerald-500/20 text-center space-y-2">
+                      <div className="w-11 h-11 rounded-2xl bg-emerald-500/10 text-emerald-400 flex items-center justify-center mx-auto border border-emerald-500/20">
+                        <CheckCircle2 className="w-6 h-6" />
+                      </div>
+                      <h4 className="text-sm font-bold text-white">¡No tienes citas pendientes para esta fecha!</h4>
+                      <p className="text-xs text-neutral-400 max-w-sm mx-auto">
+                        Todas las {finishedAppointments.length} citas de la jornada fueron atendidas o gestionadas.
+                      </p>
+                    </div>
+                  )}
+
+                  {/* Bandeja Colapsable: Citas Finalizadas / Atendidas del Día */}
+                  {finishedAppointments.length > 0 && (
+                    <div className="pt-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowFinishedAppointments((prev) => !prev)}
+                        className="w-full flex items-center justify-between p-4 rounded-2xl bg-neutral-900/80 hover:bg-neutral-900 border border-neutral-800 text-xs font-semibold text-neutral-300 transition shadow-sm group"
+                      >
+                        <div className="flex items-center gap-2.5">
+                          <div className="w-6 h-6 rounded-lg bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400">
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                          </div>
+                          <span className="font-bold text-neutral-200">
+                            Ver citas finalizadas / atendidas del día ({finishedAppointments.length})
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 text-neutral-400 group-hover:text-amber-400 text-[11px] transition">
+                          <span>{showFinishedAppointments ? 'Ocultar' : 'Mostrar'}</span>
+                          <ChevronDown
+                            className={`w-4 h-4 transition-transform duration-200 ${
+                              showFinishedAppointments ? 'rotate-180 text-amber-400' : ''
+                            }`}
+                          />
+                        </div>
+                      </button>
+
+                      {showFinishedAppointments && (
+                        <div className="space-y-4 mt-3 animate-fadeIn">
+                          {finishedAppointments.map((app) => renderAppointmentCard(app))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* ================================================================= */}
+        {/* TAB 2: RECORDATORIOS DE MAÑANA                                    */}
+        {/* ================================================================= */}
+        {activeTab === 'recordatorios' && (
+          <div className="space-y-6">
+            <div className="bg-neutral-900/80 border border-neutral-800 rounded-2xl p-5 space-y-1">
+              <h2 className="text-base font-bold text-white flex items-center gap-2">
+                <BellRing className="w-4 h-4 text-amber-400" />
+                Recordatorios para Mañana ({tomorrowStr})
+              </h2>
+              <p className="text-xs text-neutral-400">
+                Envía con un clic el mensaje de WhatsApp a los clientes agendados para mañana para prevenir no-shows y asegurar su asistencia.
+              </p>
+            </div>
+
+            {isLoadingTomorrow ? (
+              <div className="py-12 text-center text-neutral-400 bg-neutral-900/40 rounded-3xl border border-neutral-800">
+                <Navigation className="w-6 h-6 text-amber-400 animate-spin mx-auto mb-2" />
+                <p className="text-xs">Cargando citas de mañana...</p>
+              </div>
+            ) : tomorrowAppointments.length === 0 ? (
+              <div className="py-12 text-center text-neutral-500 bg-neutral-900/40 rounded-3xl border border-dashed border-neutral-800 p-6 space-y-2">
+                <BellRing className="w-8 h-8 text-neutral-600 mx-auto" />
+                <p className="text-sm font-semibold text-neutral-300">No hay citas registradas para mañana</p>
+                <p className="text-xs text-neutral-500">Los clientes que agenden aparecerán aquí automáticamente.</p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {tomorrowAppointments.map((app) => (
+                  <div
+                    key={app.id}
+                    className="bg-neutral-900/90 border border-neutral-800 rounded-3xl p-5 space-y-3 shadow-lg"
+                  >
+                    <div className="flex items-center justify-between border-b border-neutral-800/80 pb-2.5">
+                      <div className="font-extrabold text-amber-400 text-sm">
+                        {app.start_time.slice(0, 5)} - {app.end_time.slice(0, 5)}
+                      </div>
+                      {app.whatsapp_notified ? (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 text-[11px] font-semibold">
+                          <CheckCircle2 className="w-3 h-3" />
+                          Avisado
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-neutral-800 text-neutral-400 text-[11px]">
+                          Pendiente de aviso
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="space-y-1 text-xs">
+                      <div className="font-bold text-white text-sm">{app.client.full_name}</div>
+                      <div className="text-neutral-400">{app.service.name} • {formatCOP(app.price)}</div>
+                      <div className="text-neutral-400 truncate">{app.client.address_text}</div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => handleSendReminder(app)}
+                      className={`w-full py-2.5 px-4 rounded-xl text-xs font-bold transition flex items-center justify-center gap-2 shadow-sm ${
+                        app.whatsapp_notified
+                          ? 'bg-neutral-800 hover:bg-neutral-700 text-neutral-300'
+                          : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                      }`}
+                    >
+                      <MessageSquare className="w-3.5 h-3.5" />
+                      {app.whatsapp_notified ? 'Reenviar Recordatorio WhatsApp' : '📲 Enviar Recordatorio WhatsApp'}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ================================================================= */}
+        {/* TAB 3: CLIENTES Y RECUPERACIÓN                                   */}
+        {/* ================================================================= */}
+        {activeTab === 'clientes' && (
+          <div className="space-y-6">
+            <div className="bg-neutral-900/80 border border-neutral-800 rounded-2xl p-5 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-bold text-white flex items-center gap-2">
+                    <Users className="w-4 h-4 text-amber-400" />
+                    Directorio de Clientes
+                  </h2>
+                  <p className="text-xs text-neutral-400">
+                    Historial de visitas, fidelización y reactivación de clientes inactivos
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setFilterNeedsRecovery(!filterNeedsRecovery)}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 ${
+                    filterNeedsRecovery
+                      ? 'bg-amber-500 text-neutral-950 font-extrabold shadow-md shadow-amber-500/20'
+                      : 'bg-neutral-800 hover:bg-neutral-700 text-neutral-300'
+                  }`}
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  {filterNeedsRecovery ? 'Mostrando: Para Recuperar' : 'Filtrar: 🔄 Para Recuperar'}
+                </button>
+              </div>
+
+              {/* Search input */}
+              <div className="relative">
+                <Search className="w-4 h-4 text-neutral-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={clientSearch}
+                  onChange={(e) => setClientSearch(e.target.value)}
+                  placeholder="Buscar por nombre o celular..."
+                  className="w-full pl-10 pr-4 py-2.5 bg-neutral-950 border border-neutral-800 rounded-xl text-xs text-neutral-100 placeholder-neutral-600 focus:outline-none focus:border-amber-500"
+                />
+              </div>
+            </div>
+
+            {isLoadingClients ? (
+              <div className="py-12 text-center text-neutral-400 bg-neutral-900/40 rounded-3xl border border-neutral-800">
+                <Navigation className="w-6 h-6 text-amber-400 animate-spin mx-auto mb-2" />
+                <p className="text-xs">Cargando clientes...</p>
+              </div>
+            ) : displayedClients.length === 0 ? (
+              <div className="py-12 text-center text-neutral-500 bg-neutral-900/40 rounded-3xl border border-dashed border-neutral-800 p-6 space-y-1">
+                <Users className="w-8 h-8 text-neutral-600 mx-auto mb-2" />
+                <p className="text-sm font-semibold text-neutral-300">No se encontraron clientes</p>
+                <p className="text-xs text-neutral-500">Prueba ajustando los términos de búsqueda o el filtro.</p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {displayedClients.map((client) => (
+                  <div
+                    key={client.id}
+                    className={`bg-neutral-900/90 border rounded-3xl p-5 space-y-4 shadow-lg ${
+                      client.needsRecovery
+                        ? 'border-amber-500/40 bg-amber-500/5'
+                        : 'border-neutral-800'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2 border-b border-neutral-800/80 pb-3">
+                      <div>
+                        <div className="font-bold text-white text-sm">{client.full_name}</div>
+                        <div className="text-neutral-400 font-mono text-xs">{client.phone}</div>
+                        <div className="text-neutral-400 text-xs mt-1 truncate max-w-[260px]">
+                          {client.address_text}
+                        </div>
+                      </div>
+
+                      {client.needsRecovery && (
+                        <span className="px-2.5 py-1 rounded-lg bg-amber-500/20 text-amber-400 border border-amber-500/30 text-[10px] font-bold uppercase tracking-wider shrink-0">
+                          Reactivar
+                        </span>
+                      )}
+                    </div>
+
+                    {/* Stats pills */}
+                    <div className="grid grid-cols-3 gap-2 text-center text-xs">
+                      <div className="p-2 rounded-xl bg-neutral-950/80 border border-neutral-800/80">
+                        <div className="text-neutral-500 text-[10px]">Visitas</div>
+                        <div className="font-bold text-white">{client.total_visits}</div>
+                      </div>
+                      <div className="p-2 rounded-xl bg-neutral-950/80 border border-neutral-800/80">
+                        <div className="text-neutral-500 text-[10px]">No-Shows</div>
+                        <div className={`font-bold ${client.no_shows > 0 ? 'text-rose-400' : 'text-neutral-300'}`}>
+                          {client.no_shows}
+                        </div>
+                      </div>
+                      <div className="p-2 rounded-xl bg-neutral-950/80 border border-neutral-800/80">
+                        <div className="text-neutral-500 text-[10px]">Inactivo</div>
+                        <div className="font-bold text-amber-400">
+                          {client.daysSinceLastVisit !== null ? `${client.daysSinceLastVisit} d` : 'Nuevo'}
+                        </div>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => handleSendRecovery(client)}
+                      className="w-full py-2.5 px-4 rounded-xl bg-emerald-600/90 hover:bg-emerald-500 text-white font-bold text-xs flex items-center justify-center gap-2 transition shadow-sm"
+                    >
+                      <MessageSquare className="w-3.5 h-3.5" />
+                      Reactivar por WhatsApp
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ================================================================= */}
+        {/* TAB 4: FINANZAS DEL MES                                           */}
+        {/* ================================================================= */}
+        {activeTab === 'finanzas' && (
+          <div className="space-y-6">
+            {/* Month Filter */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-neutral-900/80 border border-neutral-800 rounded-2xl p-4">
+              <div className="flex items-center gap-3">
+                <TrendingUp className="w-5 h-5 text-emerald-400" />
+                <div>
+                  <h2 className="text-sm font-bold text-white">Reporte Financiero Mensual</h2>
+                  <p className="text-xs text-neutral-400">Balance de ingresos vs. pérdidas por inasistencias</p>
+                </div>
+              </div>
+
+              <input
+                type="month"
+                value={currentMonth}
+                onChange={(e) => setCurrentMonth(e.target.value)}
+                className="px-3 py-1.5 bg-neutral-950 border border-neutral-800 rounded-xl text-xs text-neutral-200 focus:outline-none focus:border-amber-500"
+              />
+            </div>
+
+            {isLoadingFinances ? (
+              <div className="py-12 text-center text-neutral-400 bg-neutral-900/40 rounded-3xl border border-neutral-800">
+                <Navigation className="w-6 h-6 text-amber-400 animate-spin mx-auto mb-2" />
+                <p className="text-xs">Calculando balance financiero...</p>
+              </div>
+            ) : financialReport ? (
+              <div className="space-y-4">
+                {/* Total Facturado Highlight */}
+                <div className="p-4 sm:p-5 rounded-3xl bg-neutral-900/90 border border-neutral-800 shadow-xl flex items-center justify-between">
+                  <div>
+                    <span className="text-[11px] font-semibold text-neutral-400 uppercase tracking-wider">
+                      Facturación Total del Mes
+                    </span>
+                    <div className="text-xs text-neutral-400 mt-0.5">
+                      {financialReport.completedAppointmentsCount} servicios completados con éxito
+                    </div>
+                  </div>
+                  <div className="text-2xl sm:text-3xl font-black text-amber-400">
+                    {formatCOP(financialReport.totalRevenue)}
+                  </div>
+                </div>
+
+                {/* Financial Summary Cards: Cash vs Digital vs Lost */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  {/* Dinero en Efectivo (Caja Física) */}
+                  <div className="bg-neutral-900/90 border border-emerald-500/30 rounded-3xl p-5 shadow-xl space-y-2">
+                    <div className="flex items-center justify-between text-neutral-400">
+                      <span className="text-xs font-semibold uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
+                        <Banknote className="w-4 h-4 text-emerald-400" />
+                        Caja Física (Efectivo)
+                      </span>
+                    </div>
+                    <div className="text-2xl font-black text-emerald-400">
+                      {formatCOP(financialReport.cashRevenue)}
+                    </div>
+                    <p className="text-[11px] text-neutral-400">
+                      Dinero recibido en mano 💵
+                    </p>
+                  </div>
+
+                  {/* Dinero Digital (Transferencias / Bancos) */}
+                  <div className="bg-neutral-900/90 border border-blue-500/30 rounded-3xl p-5 shadow-xl space-y-2">
+                    <div className="flex items-center justify-between text-neutral-400">
+                      <span className="text-xs font-semibold uppercase tracking-wider text-blue-400 flex items-center gap-1.5">
+                        <Smartphone className="w-4 h-4 text-blue-400" />
+                        Dinero Digital
+                      </span>
+                    </div>
+                    <div className="text-2xl font-black text-blue-400">
+                      {formatCOP(financialReport.transferRevenue)}
+                    </div>
+                    <p className="text-[11px] text-neutral-400">
+                      Nequi / Bancolombia / Transf. 📱
+                    </p>
+                  </div>
+
+                  {/* Dinero Perdido por Inasistencias */}
+                  <div className="bg-neutral-900/90 border border-rose-500/30 rounded-3xl p-5 shadow-xl space-y-2">
+                    <div className="flex items-center justify-between text-neutral-400">
+                      <span className="text-xs font-semibold uppercase tracking-wider text-rose-400 flex items-center gap-1.5">
+                        <ShieldAlert className="w-4 h-4 text-rose-400" />
+                        Inasistencias
+                      </span>
+                    </div>
+                    <div className="text-2xl font-black text-rose-400">
+                      {formatCOP(financialReport.totalLostMoney)}
+                    </div>
+                    <p className="text-[11px] text-neutral-400">
+                      {financialReport.lostAppointmentsCount} citas ({financialReport.lostHours} h perdidas)
+                    </p>
+                  </div>
+                </div>
+
+                {/* Services Ranking */}
+                <div className="bg-neutral-900/90 border border-neutral-800 rounded-3xl p-6 shadow-xl space-y-4">
+                  <h3 className="text-sm font-bold text-white flex items-center gap-2 border-b border-neutral-800/80 pb-3">
+                    <Sparkles className="w-4 h-4 text-amber-400" />
+                    Servicios que Más Facturan
+                  </h3>
+
+                  {financialReport.serviceRanking.length === 0 ? (
+                    <p className="text-xs text-neutral-500 text-center py-6">
+                      Aún no hay servicios completados registrados este mes.
+                    </p>
+                  ) : (
+                    <div className="space-y-3">
+                      {financialReport.serviceRanking.map((s, idx) => (
+                        <div
+                          key={s.serviceName}
+                          className="flex items-center justify-between p-3.5 rounded-2xl bg-neutral-950/80 border border-neutral-800/80 text-xs"
+                        >
+                          <div className="flex items-center gap-3">
+                            <span className="w-6 h-6 rounded-lg bg-amber-500/10 text-amber-400 font-bold flex items-center justify-center text-xs">
+                              #{idx + 1}
+                            </span>
+                            <div>
+                              <div className="font-bold text-white text-sm">{s.serviceName}</div>
+                              <div className="text-neutral-400 text-[11px]">{s.count} veces solicitado</div>
+                            </div>
+                          </div>
+
+                          <div className="text-right">
+                            <div className="font-bold text-emerald-400 text-sm">
+                              {formatCOP(s.totalAmount)}
+                            </div>
+                            <div className="text-neutral-500 text-[10px]">Facturado</div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : null}
+          </div>
+        )}
+
+        {/* ================================================================= */}
+        {/* TAB 5: AJUSTES / CONFIGURACIÓN DEL BARBERO                     */}
+        {/* ================================================================= */}
+        {activeTab === 'ajustes' && (
+          <div className="space-y-6">
+            {/* Header info */}
+            <div className="bg-neutral-900/80 border border-neutral-800 rounded-3xl p-5 sm:p-6 space-y-2">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h2 className="text-base sm:text-lg font-bold text-white flex items-center gap-2">
+                    <Settings className="w-5 h-5 text-amber-400" />
+                    Ajustes Operativos & Servicios
+                  </h2>
+                  <p className="text-xs text-neutral-400">
+                    Personaliza los datos de tu negocio, horarios de atención y el catálogo de cortes y tarifas.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {/* SECCIÓN 1: DATOS DEL NEGOCIO Y HORARIOS */}
+            <div className="bg-neutral-900/90 border border-neutral-800 rounded-3xl p-5 sm:p-6 space-y-5 shadow-xl">
+              <div className="flex items-center justify-between border-b border-neutral-800/80 pb-3">
+                <div className="flex items-center gap-2">
+                  <Sliders className="w-4 h-4 text-amber-400" />
+                  <h3 className="text-sm font-bold text-white">Configuración del Negocio & Horarios</h3>
+                </div>
+                {configSuccessMsg && (
+                  <span className="text-xs font-semibold text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-3 py-1 rounded-full animate-fadeIn">
+                    {configSuccessMsg}
+                  </span>
+                )}
+              </div>
+
+              <form onSubmit={handleSaveConfig} className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  {/* Nombre del Barbero */}
+                  <div>
+                    <label className="block text-xs font-semibold text-neutral-300 mb-1.5">
+                      Nombre del Barbero
+                    </label>
+                    <input
+                      type="text"
+                      value={configForm.barber_name || ''}
+                      onChange={(e) => setConfigForm({ ...configForm, barber_name: e.target.value })}
+                      placeholder="Ej. Juan Pérez"
+                      className="w-full px-3.5 py-2.5 bg-neutral-950 border border-neutral-800 rounded-xl text-xs text-neutral-200 focus:outline-none focus:border-amber-500 transition"
+                      required
+                    />
+                  </div>
+
+                  {/* Nombre del Negocio */}
+                  <div>
+                    <label className="block text-xs font-semibold text-neutral-300 mb-1.5">
+                      Nombre del Negocio / Marca
+                    </label>
+                    <input
+                      type="text"
+                      value={configForm.business_name || ''}
+                      onChange={(e) => setConfigForm({ ...configForm, business_name: e.target.value })}
+                      placeholder="Ej. BarberRuta VIP"
+                      className="w-full px-3.5 py-2.5 bg-neutral-950 border border-neutral-800 rounded-xl text-xs text-neutral-200 focus:outline-none focus:border-amber-500 transition"
+                      required
+                    />
+                  </div>
+
+                  {/* Teléfono / WhatsApp */}
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-semibold text-neutral-300 mb-1.5">
+                      WhatsApp / Celular de Contacto
+                    </label>
+                    <input
+                      type="tel"
+                      inputMode="tel"
+                      value={configForm.phone || ''}
+                      onChange={(e) => setConfigForm({ ...configForm, phone: e.target.value })}
+                      placeholder="Ej. 3001234567"
+                      className="w-full px-3.5 py-2.5 bg-neutral-950 border border-neutral-800 rounded-xl text-xs text-neutral-200 focus:outline-none focus:border-amber-500 transition"
+                      required
+                    />
+                  </div>
+
+                  {/* Horario Inicio */}
+                  <div>
+                    <label className="block text-xs font-semibold text-neutral-300 mb-1.5 flex items-center gap-1.5">
+                      <Clock className="w-3.5 h-3.5 text-amber-400" />
+                      Hora de Inicio de Jornada
+                    </label>
+                    <input
+                      type="time"
+                      value={configForm.work_start_time ? configForm.work_start_time.slice(0, 5) : '08:00'}
+                      onChange={(e) => setConfigForm({ ...configForm, work_start_time: e.target.value })}
+                      className="w-full px-3.5 py-2.5 bg-neutral-950 border border-neutral-800 rounded-xl text-xs text-neutral-200 focus:outline-none focus:border-amber-500 transition"
+                      required
+                    />
+                  </div>
+
+                  {/* Horario Fin */}
+                  <div>
+                    <label className="block text-xs font-semibold text-neutral-300 mb-1.5 flex items-center gap-1.5">
+                      <Clock className="w-3.5 h-3.5 text-amber-400" />
+                      Hora de Fin de Jornada
+                    </label>
+                    <input
+                      type="time"
+                      value={configForm.work_end_time ? configForm.work_end_time.slice(0, 5) : '19:00'}
+                      onChange={(e) => setConfigForm({ ...configForm, work_end_time: e.target.value })}
+                      className="w-full px-3.5 py-2.5 bg-neutral-950 border border-neutral-800 rounded-xl text-xs text-neutral-200 focus:outline-none focus:border-amber-500 transition"
+                      required
+                    />
+                  </div>
+
+                  {/* Colchón de tiempo entre citas */}
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-semibold text-neutral-300 mb-1.5">
+                      Tiempo de Colchón / Preparación entre citas (minutos)
+                    </label>
+                    <div className="flex items-center gap-3">
+                      <input
+                        type="number"
+                        inputMode="numeric"
+                        pattern="[0-9]*"
+                        min="0"
+                        max="60"
+                        step="5"
+                        value={configForm.buffer_minutes ?? 15}
+                        onChange={(e) => setConfigForm({ ...configForm, buffer_minutes: parseInt(e.target.value) || 0 })}
+                        className="w-32 px-3.5 py-2.5 bg-neutral-950 border border-neutral-800 rounded-xl text-xs text-neutral-200 focus:outline-none focus:border-amber-500 transition"
+                        required
+                      />
+                      <span className="text-xs text-neutral-500">
+                        Minutos adicionales que se suman al traslado OSRM para guardar margen de descanso y tráfico.
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex justify-end pt-2">
+                  <button
+                    type="submit"
+                    disabled={isSavingConfig}
+                    className="py-2.5 px-5 rounded-xl bg-amber-500 hover:bg-amber-400 text-neutral-950 font-bold text-xs flex items-center gap-2 transition shadow-lg shadow-amber-500/20 disabled:opacity-50"
+                  >
+                    {isSavingConfig ? (
+                      <>
+                        <div className="w-3.5 h-3.5 border-2 border-neutral-950 border-t-transparent rounded-full animate-spin" />
+                        <span>Guardando Ajustes...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Check className="w-3.5 h-3.5" />
+                        <span>Guardar Cambios de Operación</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </form>
+            </div>
+
+            {/* SECCIÓN 2: PUNTO DE PARTIDA / BASE DE OPERACIONES (OSRM) */}
+            <div className="bg-neutral-900/90 border border-neutral-800 rounded-3xl p-5 sm:p-6 space-y-5 shadow-xl">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-neutral-800/80 pb-3">
+                <div className="flex items-center gap-2">
+                  <MapPin className="w-4 h-4 text-amber-400" />
+                  <h3 className="text-sm font-bold text-white">Punto de Partida / Base de Operaciones</h3>
+                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-blue-500/10 text-blue-400 border border-blue-500/20 font-mono font-semibold">
+                    Cálculo OSRM
+                  </span>
+                </div>
+                {baseLocationSuccess && (
+                  <span className="text-xs font-semibold text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-3 py-1 rounded-full animate-fadeIn">
+                    {baseLocationSuccess}
+                  </span>
+                )}
+              </div>
+
+              <p className="text-xs text-neutral-400 leading-relaxed">
+                Esta es la ubicación geográfica exacta de tu taller o casa de salida en Montería. OSRM calculará el tiempo de viaje en moto hacia la primera cita de la mañana tomando este punto como origen.
+              </p>
+
+              <div className="space-y-4">
+                {/* Nombre de Referencia de la Base (Descriptivo / Auto-rellenable) */}
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="block text-xs font-semibold text-neutral-300">
+                      Dirección Base Detectada (o Nombre de Referencia)
+                    </label>
+                    <span className="text-[10px] text-amber-400 font-medium flex items-center gap-1">
+                      <Sparkles className="w-3 h-3 text-amber-400" />
+                      Auto-detectada vía Nominatim
+                    </span>
+                  </div>
+                  <input
+                    type="text"
+                    value={configForm.base_address || ''}
+                    onChange={(e) => setConfigForm({ ...configForm, base_address: e.target.value })}
+                    placeholder="Ej. Calle 41 # 15-20, Centro, Montería (o Casa Principal)"
+                    className="w-full px-3.5 py-2.5 bg-neutral-950 border border-neutral-800 rounded-xl text-xs text-neutral-200 focus:outline-none focus:border-amber-500 transition"
+                  />
+                  <p className="text-[11px] text-neutral-500 mt-1">
+                    Se rellena automáticamente al mover el pin en el mapa vía Nominatim. Puedes editarla o ponerle un apodo personal.
+                  </p>
+                </div>
+
+                {/* Nota aclaratoria */}
+                <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/20 flex items-start gap-2.5 text-xs text-amber-200/90 leading-relaxed">
+                  <MapPin className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                  <div>
+                    <span className="font-bold text-amber-300">
+                      Mueve el pin en el mapa o usa tu GPS para fijar la ubicación exacta de salida.
+                    </span>
+                    <p className="text-[11px] text-amber-200/70 mt-0.5">
+                      Las coordenadas mostradas abajo se sincronizan en tiempo real al mover el marcador de la tijera o al pulsar el botón de GPS.
+                    </p>
+                  </div>
+                </div>
+
+                {/* Coordenadas en Vivo del Mapa */}
+                <div className="flex flex-wrap items-center justify-between gap-2 p-3.5 rounded-2xl bg-neutral-950 border border-neutral-800 text-xs">
+                  <div className="flex items-center gap-2 text-neutral-300">
+                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse"></span>
+                    <span className="font-semibold text-white">Coordenadas Reales de Salida (OSRM):</span>
+                  </div>
+                  <div className="font-mono text-xs text-amber-400 font-bold bg-neutral-900 px-3 py-1.5 rounded-xl border border-neutral-800 shadow-sm flex items-center gap-2">
+                    <span>Lat: {configForm.base_lat?.toFixed(5) || '8.75090'}</span>
+                    <span className="text-neutral-600">|</span>
+                    <span>Lng: {configForm.base_lng?.toFixed(5) || '-75.88140'}</span>
+                  </div>
+                </div>
+
+                {/* Mini Mapa Interactivo de Leaflet con Pin ✂️ */}
+                <div className="space-y-1.5">
+                  <div className="rounded-2xl overflow-hidden border border-neutral-800 shadow-inner">
+                    <DynamicLocationPicker
+                      initialLat={configForm.base_lat ?? 8.7509}
+                      initialLng={configForm.base_lng ?? -75.8814}
+                      label="Punto Base de Salida (Montería)"
+                      currentAddress={configForm.base_address}
+                      onChange={(newLat, newLng) => {
+                        const roundedLat = Number(newLat.toFixed(6));
+                        const roundedLng = Number(newLng.toFixed(6));
+                        setConfigForm((prev) => ({
+                          ...prev,
+                          base_lat: roundedLat,
+                          base_lng: roundedLng,
+                        }));
+                      }}
+                      onAddressResolved={(resolvedAddr) => {
+                        setConfigForm((prev) => ({
+                          ...prev,
+                          base_address: resolvedAddr,
+                        }));
+                      }}
+                      className="h-64 sm:h-72 w-full"
+                    />
+                  </div>
+                </div>
+
+                {/* Botón Guardar Ubicación Base con Feedback Inconfundible */}
+                <div className="flex justify-end pt-2">
+                  <button
+                    type="button"
+                    disabled={isSavingBaseLocation}
+                    onClick={handleSaveBaseLocation}
+                    className={`py-3 px-6 rounded-2xl font-bold text-xs flex items-center justify-center gap-2 transition-all duration-300 shadow-xl disabled:opacity-50 ${
+                      baseLocationSaved
+                        ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-emerald-600/30 ring-2 ring-emerald-400/50 scale-[1.02]'
+                        : 'bg-amber-500 hover:bg-amber-400 text-neutral-950 shadow-amber-500/20'
+                    }`}
+                  >
+                    {isSavingBaseLocation ? (
+                      <>
+                        <div className="w-3.5 h-3.5 border-2 border-current border-t-transparent rounded-full animate-spin" />
+                        <span>Guardando Ubicación...</span>
+                      </>
+                    ) : baseLocationSaved ? (
+                      <>
+                        <CheckCircle2 className="w-4 h-4 text-white animate-bounce" />
+                        <span className="font-black tracking-wide">¡Guardado con éxito! ✓</span>
+                      </>
+                    ) : (
+                      <>
+                        <Check className="w-3.5 h-3.5" />
+                        <span>Guardar Ubicación Base</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* SECCIÓN 3: CATÁLOGO DE SERVICIOS */}
+            <div className="bg-neutral-900/90 border border-neutral-800 rounded-3xl p-5 sm:p-6 space-y-5 shadow-xl">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-neutral-800/80 pb-4">
+                <div>
+                  <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                    <Scissors className="w-4 h-4 text-amber-400" />
+                    Catálogo de Servicios & Tarifas
+                  </h3>
+                  <p className="text-xs text-neutral-400 mt-0.5">
+                    Activa, edita o añade nuevos servicios disponibles para los clientes en la pantalla de agendamiento.
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleOpenNewServiceModal}
+                  className="inline-flex items-center justify-center gap-2 py-2 px-3.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-neutral-950 text-xs font-bold transition shadow-md shadow-amber-500/10"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Nuevo Servicio</span>
+                </button>
+              </div>
+
+              {isLoadingServices ? (
+                <div className="py-12 text-center text-neutral-400 bg-neutral-950/40 rounded-2xl border border-neutral-800">
+                  <Navigation className="w-6 h-6 text-amber-400 animate-spin mx-auto mb-2" />
+                  <p className="text-xs">Cargando catálogo de servicios...</p>
+                </div>
+              ) : allServices.length === 0 ? (
+                <div className="py-12 text-center text-neutral-500 bg-neutral-950/40 rounded-2xl border border-dashed border-neutral-800 p-6 space-y-2">
+                  <Scissors className="w-8 h-8 text-neutral-600 mx-auto" />
+                  <p className="text-sm font-semibold text-neutral-300">No hay servicios registrados</p>
+                  <p className="text-xs text-neutral-500">Crea el primer servicio para que tus clientes puedan agendar.</p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  {allServices.map((service) => (
+                    <div
+                      key={service.id}
+                      className={`p-4 rounded-2xl border transition space-y-3 ${
+                        service.active
+                          ? 'bg-neutral-950/90 border-neutral-800 hover:border-neutral-700'
+                          : 'bg-neutral-950/40 border-neutral-800/50 opacity-60'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <h4 className="font-bold text-white text-sm">{service.name}</h4>
+                            <span
+                              className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                                service.active
+                                  ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
+                                  : 'bg-neutral-800 text-neutral-400 border-neutral-700'
+                              }`}
+                            >
+                              {service.active ? 'Activo' : 'Inactivo'}
+                            </span>
+                          </div>
+                          {service.description && (
+                            <p className="text-xs text-neutral-400 mt-1 line-clamp-2">
+                              {service.description}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between pt-1 border-t border-neutral-900 text-xs">
+                        <div className="flex items-center gap-3">
+                          <span className="flex items-center gap-1 text-neutral-400">
+                            <Clock className="w-3.5 h-3.5 text-neutral-500" />
+                            {service.duration_minutes} min
+                          </span>
+                          <span className="font-bold text-amber-400 text-sm">
+                            {formatCOP(service.price)}
+                          </span>
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleToggleService(service)}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition ${
+                              service.active
+                                ? 'bg-neutral-800 hover:bg-neutral-700 text-neutral-300'
+                                : 'bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-400'
+                            }`}
+                            title={service.active ? 'Desactivar servicio' : 'Activar servicio'}
+                          >
+                            {service.active ? 'Pausar' : 'Activar'}
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEditServiceModal(service)}
+                            className="p-1.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-neutral-300 hover:text-white transition"
+                            title="Editar servicio"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteServiceClick(service)}
+                            className="p-1.5 rounded-lg bg-neutral-800 hover:bg-rose-950/60 text-neutral-400 hover:text-rose-400 border border-transparent hover:border-rose-500/30 transition"
+                            title="Eliminar servicio"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </main>
+
+      {/* Modal de Cierre de Servicio y Registro de Pago */}
+      {closureModal.isOpen && closureModal.appointment && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fadeIn">
+          <div className="max-w-xs sm:max-w-md w-full bg-neutral-900 border border-neutral-800 rounded-3xl p-6 shadow-2xl space-y-4 animate-scaleUp">
+            {/* Header */}
+            <div className="text-center space-y-1">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-amber-400">
+                Finalizar Servicio & Registrar Cobro
+              </span>
+              <h3 className="text-base sm:text-lg font-black text-white">
+                {closureModal.appointment.client.full_name}
+              </h3>
+              <p className="text-xs text-neutral-400">
+                {closureModal.appointment.service.name}
+              </p>
+            </div>
+
+            {/* Total Price Card */}
+            <div className="p-3.5 rounded-2xl bg-neutral-950/90 border border-neutral-800 flex items-center justify-between">
+              <div>
+                <span className="text-neutral-500 text-[11px]">Total a Cobrar</span>
+                <div className="text-xs text-neutral-300 font-medium">Tarifa del servicio</div>
+              </div>
+              <div className="text-xl sm:text-2xl font-black text-emerald-400">
+                {formatCOP(closureModal.appointment.price)}
+              </div>
+            </div>
+
+            {/* Payment Method Selector */}
+            <div className="space-y-2">
+              <label className="text-xs font-bold text-neutral-300">
+                Selecciona el Método de Pago:
+              </label>
+
+              <div className="grid grid-cols-3 gap-2">
+                {/* 1. Efectivo */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const total = Number(closureModal.appointment?.price || 0);
+                    setClosureModal((prev) => ({
+                      ...prev,
+                      paymentMethod: 'efectivo',
+                      cashAmount: total,
+                      transferAmount: 0,
+                      error: null,
+                    }));
+                  }}
+                  className={`p-3 rounded-2xl border text-center transition flex flex-col items-center justify-center gap-1.5 ${
+                    closureModal.paymentMethod === 'efectivo'
+                      ? 'bg-amber-500 border-amber-500 text-neutral-950 font-bold shadow-lg shadow-amber-500/20'
+                      : 'bg-neutral-950/80 border-neutral-800 text-neutral-300 hover:border-neutral-700'
+                  }`}
+                >
+                  <Banknote className="w-5 h-5" />
+                  <span className="text-[11px] font-bold">Efectivo</span>
+                </button>
+
+                {/* 2. Transferencia */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const total = Number(closureModal.appointment?.price || 0);
+                    setClosureModal((prev) => ({
+                      ...prev,
+                      paymentMethod: 'transferencia',
+                      cashAmount: 0,
+                      transferAmount: total,
+                      error: null,
+                    }));
+                  }}
+                  className={`p-3 rounded-2xl border text-center transition flex flex-col items-center justify-center gap-1.5 ${
+                    closureModal.paymentMethod === 'transferencia'
+                      ? 'bg-blue-500 border-blue-500 text-white font-bold shadow-lg shadow-blue-500/20'
+                      : 'bg-neutral-950/80 border-neutral-800 text-neutral-300 hover:border-neutral-700'
+                  }`}
+                >
+                  <Smartphone className="w-5 h-5" />
+                  <span className="text-[11px] font-bold">Transferencia</span>
+                </button>
+
+                {/* 3. Pago Mixto */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const total = Number(closureModal.appointment?.price || 0);
+                    const half = Math.floor(total / 2);
+                    setClosureModal((prev) => ({
+                      ...prev,
+                      paymentMethod: 'mixto',
+                      cashAmount: half,
+                      transferAmount: total - half,
+                      error: null,
+                    }));
+                  }}
+                  className={`p-3 rounded-2xl border text-center transition flex flex-col items-center justify-center gap-1.5 ${
+                    closureModal.paymentMethod === 'mixto'
+                      ? 'bg-purple-500 border-purple-500 text-white font-bold shadow-lg shadow-purple-500/20'
+                      : 'bg-neutral-950/80 border-neutral-800 text-neutral-300 hover:border-neutral-700'
+                  }`}
+                >
+                  <Shuffle className="w-5 h-5" />
+                  <span className="text-[11px] font-bold">Mixto</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Inputs for Mixed Payment */}
+            {closureModal.paymentMethod === 'mixto' && (
+              <div className="p-3.5 rounded-2xl bg-neutral-950/90 border border-neutral-800 space-y-3 animate-fadeIn">
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-semibold text-neutral-400 flex items-center gap-1">
+                      <Banknote className="w-3.5 h-3.5 text-amber-400" />
+                      Efectivo (COP)
+                    </label>
+                    <input
+                      type="number"
+                      inputMode="numeric"
+                      pattern="[0-9]*"
+                      min={0}
+                      value={closureModal.cashAmount || ''}
+                      onChange={(e) => {
+                        const val = Math.max(0, Number(e.target.value) || 0);
+                        setClosureModal((prev) => ({
+                          ...prev,
+                          cashAmount: val,
+                          error: null,
+                        }));
+                      }}
+                      className="w-full px-3 py-2 bg-neutral-900 border border-neutral-700 rounded-xl text-xs text-white focus:outline-none focus:border-amber-500 font-mono"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-semibold text-neutral-400 flex items-center gap-1">
+                      <Smartphone className="w-3.5 h-3.5 text-blue-400" />
+                      Transferencia (COP)
+                    </label>
+                    <input
+                      type="number"
+                      inputMode="numeric"
+                      pattern="[0-9]*"
+                      min={0}
+                      value={closureModal.transferAmount || ''}
+                      onChange={(e) => {
+                        const val = Math.max(0, Number(e.target.value) || 0);
+                        setClosureModal((prev) => ({
+                          ...prev,
+                          transferAmount: val,
+                          error: null,
+                        }));
+                      }}
+                      className="w-full px-3 py-2 bg-neutral-900 border border-neutral-700 rounded-xl text-xs text-white focus:outline-none focus:border-blue-500 font-mono"
+                    />
+                  </div>
+                </div>
+
+                {/* Validation calculation badge */}
+                {(() => {
+                  const total = Number(closureModal.appointment.price || 0);
+                  const currentSum = closureModal.cashAmount + closureModal.transferAmount;
+                  const diff = total - currentSum;
+                  const isExact = diff === 0;
+
+                  return (
+                    <div
+                      className={`p-2 rounded-xl border text-xs flex items-center justify-between ${
+                        isExact
+                          ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
+                          : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+                      }`}
+                    >
+                      <span className="font-mono">Suma: {formatCOP(currentSum)}</span>
+                      <span className="font-semibold text-[11px]">
+                        {isExact ? (
+                          '✓ Total exacto'
+                        ) : diff > 0 ? (
+                          `Faltan ${formatCOP(diff)}`
+                        ) : (
+                          `Excede por ${formatCOP(Math.abs(diff))}`
+                        )}
+                      </span>
+                    </div>
+                  );
+                })()}
+              </div>
+            )}
+
+            {/* Error Message */}
+            {closureModal.error && (
+              <p className="text-xs text-rose-400 text-center">{closureModal.error}</p>
+            )}
+
+            {/* Actions */}
+            <div className="grid grid-cols-2 gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={closeClosureModal}
+                className="py-2.5 px-3 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-xs font-semibold text-neutral-300 transition"
+              >
+                Volver
+              </button>
+
+              <button
+                type="button"
+                disabled={
+                  Boolean(actionLoadingId) ||
+                  (closureModal.paymentMethod === 'mixto' &&
+                    closureModal.cashAmount + closureModal.transferAmount !==
+                      Number(closureModal.appointment.price || 0))
+                }
+                onClick={handleConfirmServiceClosure}
+                className="py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition shadow-lg shadow-emerald-600/20 disabled:opacity-40 disabled:pointer-events-none"
+              >
+                {actionLoadingId ? (
+                  <>
+                    <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                    <span>Guardando...</span>
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>Confirmar Cobro</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Custom Stylized Confirmation Modal (No native alert/confirm) */}
+      {confirmModal.isOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fadeIn">
+          <div className="max-w-xs sm:max-w-sm w-full bg-neutral-900 border border-neutral-800 rounded-3xl p-6 shadow-2xl space-y-4 animate-scaleUp">
+            <div className="w-12 h-12 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-amber-400 flex items-center justify-center mx-auto shadow-md">
+              <AlertTriangle className="w-6 h-6 text-amber-400" />
+            </div>
+
+            <div className="text-center space-y-1.5">
+              <h3 className="text-base font-bold text-white tracking-tight">
+                {confirmModal.title}
+              </h3>
+              <p className="text-xs text-neutral-400 leading-relaxed">
+                {confirmModal.message}
+              </p>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={closeConfirmModal}
+                className="py-2.5 px-3 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-xs font-semibold text-neutral-300 transition"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={confirmModal.onConfirm}
+                className={`py-2.5 px-3 rounded-xl text-xs font-bold text-white transition shadow-md ${
+                  confirmModal.variant === 'danger'
+                    ? 'bg-rose-600 hover:bg-rose-500 shadow-rose-600/20'
+                    : 'bg-amber-500 hover:bg-amber-400 text-neutral-950 shadow-amber-500/20'
+                }`}
+              >
+                {confirmModal.confirmText || 'Confirmar'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal para Crear / Editar Servicio */}
+      {serviceModal.isOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fadeIn">
+          <div className="max-w-sm sm:max-w-md w-full bg-neutral-900 border border-neutral-800 rounded-3xl p-6 shadow-2xl space-y-4 animate-scaleUp">
+            <div className="flex items-center justify-between border-b border-neutral-800 pb-3">
+              <div className="flex items-center gap-2">
+                <Scissors className="w-4 h-4 text-amber-400" />
+                <h3 className="text-base font-bold text-white">
+                  {serviceModal.isEditing ? 'Editar Servicio' : 'Nuevo Servicio'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setServiceModal((prev) => ({ ...prev, isOpen: false }))}
+                className="text-neutral-500 hover:text-white transition p-1"
+              >
+                ✕
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveServiceModal} className="space-y-3.5">
+              {/* Nombre */}
+              <div>
+                <label className="block text-xs font-semibold text-neutral-300 mb-1">
+                  Nombre del Servicio *
+                </label>
+                <input
+                  type="text"
+                  value={serviceModal.name}
+                  onChange={(e) => setServiceModal((prev) => ({ ...prev, name: e.target.value }))}
+                  placeholder="Ej. Corte Clásico + Barba"
+                  className="w-full px-3.5 py-2.5 bg-neutral-950 border border-neutral-800 rounded-xl text-xs text-neutral-200 focus:outline-none focus:border-amber-500 transition"
+                  required
+                />
+              </div>
+
+              {/* Descripción */}
+              <div>
+                <label className="block text-xs font-semibold text-neutral-300 mb-1">
+                  Descripción (Opcional)
+                </label>
+                <textarea
+                  rows={2}
+                  value={serviceModal.description}
+                  onChange={(e) => setServiceModal((prev) => ({ ...prev, description: e.target.value }))}
+                  placeholder="Incluye lavado, perfilado con navaja y toalla caliente..."
+                  className="w-full px-3.5 py-2.5 bg-neutral-950 border border-neutral-800 rounded-xl text-xs text-neutral-200 focus:outline-none focus:border-amber-500 transition resize-none"
+                />
+              </div>
+
+              {/* Duración y Precio */}
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-neutral-300 mb-1">
+                    Duración (minutos) *
+                  </label>
+                  <input
+                    type="number"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    min="5"
+                    step="5"
+                    value={serviceModal.duration_minutes}
+                    onChange={(e) =>
+                      setServiceModal((prev) => ({
+                        ...prev,
+                        duration_minutes: parseInt(e.target.value) || 0,
+                      }))
+                    }
+                    className="w-full px-3.5 py-2.5 bg-neutral-950 border border-neutral-800 rounded-xl text-xs text-neutral-200 focus:outline-none focus:border-amber-500 transition"
+                    required
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-neutral-300 mb-1">
+                    Precio (COP) *
+                  </label>
+                  <input
+                    type="number"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    min="0"
+                    step="1000"
+                    value={serviceModal.price}
+                    onChange={(e) =>
+                      setServiceModal((prev) => ({
+                        ...prev,
+                        price: parseInt(e.target.value) || 0,
+                      }))
+                    }
+                    className="w-full px-3.5 py-2.5 bg-neutral-950 border border-neutral-800 rounded-xl text-xs text-neutral-200 focus:outline-none focus:border-amber-500 transition"
+                    required
+                  />
+                </div>
+              </div>
+
+              {/* Estado Activo */}
+              <div className="flex items-center gap-2.5 pt-1">
+                <input
+                  type="checkbox"
+                  id="serviceActiveCheck"
+                  checked={serviceModal.active}
+                  onChange={(e) => setServiceModal((prev) => ({ ...prev, active: e.target.checked }))}
+                  className="w-4 h-4 rounded border-neutral-800 bg-neutral-950 text-amber-500 focus:ring-0 focus:ring-offset-0 cursor-pointer"
+                />
+                <label htmlFor="serviceActiveCheck" className="text-xs text-neutral-300 cursor-pointer select-none">
+                  Activo para que los clientes puedan agendarlo en línea
+                </label>
+              </div>
+
+              {serviceModal.error && (
+                <p className="text-xs text-rose-400 text-center">{serviceModal.error}</p>
+              )}
+
+              {/* Botones */}
+              <div className="grid grid-cols-2 gap-2.5 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setServiceModal((prev) => ({ ...prev, isOpen: false }))}
+                  className="py-2.5 px-3 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-xs font-semibold text-neutral-300 transition"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="py-2.5 px-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-neutral-950 font-bold text-xs flex items-center justify-center gap-1.5 transition shadow-lg shadow-amber-500/20"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>{serviceModal.isEditing ? 'Guardar Cambios' : 'Crear Servicio'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* 1. Modal Aviso de Retraso Clima / Tráfico */}
+      {delayModal.isOpen && delayModal.appointment && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fadeIn">
+          <div className="max-w-sm sm:max-w-md w-full bg-neutral-900 border border-neutral-800 rounded-3xl p-6 shadow-2xl space-y-4 animate-scaleUp">
+            <div className="flex items-center justify-between border-b border-neutral-800 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-400 flex items-center justify-center">
+                  <CloudRain className="w-4 h-4 text-amber-400" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-white">Aviso de Retraso al Cliente</h3>
+                  <p className="text-[11px] text-neutral-400">
+                    {delayModal.appointment.client.full_name} ({delayModal.appointment.start_time.slice(0, 5)})
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDelayModal((prev) => ({ ...prev, isOpen: false }))}
+                className="text-neutral-500 hover:text-white transition p-1"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <label className="text-xs font-semibold text-neutral-300 block">
+                Selecciona tiempo y motivo estimado:
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDelayModal((prev) => ({ ...prev, delayMinutes: 15, reasonType: 'clima' }))
+                  }
+                  className={`p-2.5 rounded-xl border text-left flex flex-col gap-0.5 transition ${
+                    delayModal.delayMinutes === 15 && delayModal.reasonType === 'clima'
+                      ? 'bg-amber-500/20 border-amber-500/50 text-amber-300'
+                      : 'bg-neutral-950/70 border-neutral-800 hover:border-neutral-700 text-neutral-300'
+                  }`}
+                >
+                  <span className="font-bold text-white flex items-center gap-1.5">🌧️ +15 minutos</span>
+                  <span className="text-[10px] text-neutral-400">Lluvia o mal tiempo</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDelayModal((prev) => ({ ...prev, delayMinutes: 30, reasonType: 'clima' }))
+                  }
+                  className={`p-2.5 rounded-xl border text-left flex flex-col gap-0.5 transition ${
+                    delayModal.delayMinutes === 30 && delayModal.reasonType === 'clima'
+                      ? 'bg-amber-500/20 border-amber-500/50 text-amber-300'
+                      : 'bg-neutral-950/70 border-neutral-800 hover:border-neutral-700 text-neutral-300'
+                  }`}
+                >
+                  <span className="font-bold text-white flex items-center gap-1.5">🌧️ +30 minutos</span>
+                  <span className="text-[10px] text-neutral-400">Lluvia torrencial</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDelayModal((prev) => ({ ...prev, delayMinutes: 15, reasonType: 'trafico' }))
+                  }
+                  className={`p-2.5 rounded-xl border text-left flex flex-col gap-0.5 transition ${
+                    delayModal.delayMinutes === 15 && delayModal.reasonType === 'trafico'
+                      ? 'bg-blue-500/20 border-blue-500/50 text-blue-300'
+                      : 'bg-neutral-950/70 border-neutral-800 hover:border-neutral-700 text-neutral-300'
+                  }`}
+                >
+                  <span className="font-bold text-white flex items-center gap-1.5">🛵 +15 minutos</span>
+                  <span className="text-[10px] text-neutral-400">Tráfico en la vía</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDelayModal((prev) => ({ ...prev, delayMinutes: 30, reasonType: 'trafico' }))
+                  }
+                  className={`p-2.5 rounded-xl border text-left flex flex-col gap-0.5 transition ${
+                    delayModal.delayMinutes === 30 && delayModal.reasonType === 'trafico'
+                      ? 'bg-blue-500/20 border-blue-500/50 text-blue-300'
+                      : 'bg-neutral-950/70 border-neutral-800 hover:border-neutral-700 text-neutral-300'
+                  }`}
+                >
+                  <span className="font-bold text-white flex items-center gap-1.5">🛵 +30 minutos</span>
+                  <span className="text-[10px] text-neutral-400">Congestión pesada</span>
+                </button>
+              </div>
+
+              {/* Custom Reason */}
+              <div className="space-y-1 pt-1">
+                <label className="text-[11px] text-neutral-400">
+                  Detalle adicional voluntario (opcional):
+                </label>
+                <input
+                  type="text"
+                  value={delayModal.customReason}
+                  onChange={(e) => setDelayModal((prev) => ({ ...prev, customReason: e.target.value }))}
+                  placeholder="Ej. Esperando que escampe un poco en la vía..."
+                  className="w-full px-3 py-2 bg-neutral-950 border border-neutral-800 rounded-xl text-xs text-white placeholder-neutral-600 focus:outline-none focus:border-amber-500 transition"
+                />
+              </div>
+
+              {/* Live Preview Box */}
+              <div className="p-3 bg-neutral-950 rounded-2xl border border-neutral-800 space-y-1.5">
+                <span className="text-[10px] font-bold text-emerald-400 uppercase tracking-wider block">
+                  Vista Previa Mensaje de WhatsApp:
+                </span>
+                <p className="text-xs text-neutral-300 leading-relaxed italic">
+                  "{getDelayMessageText(delayModal)}"
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setDelayModal((prev) => ({ ...prev, isOpen: false }))}
+                className="py-2.5 px-3 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-xs font-semibold text-neutral-300 transition"
+              >
+                Volver
+              </button>
+              <button
+                type="button"
+                onClick={handleSendDelayWhatsApp}
+                className="py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition shadow-lg shadow-emerald-600/20"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>Enviar WhatsApp</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 2. Modal Cancelar Cita */}
+      {cancelModal.isOpen && cancelModal.appointment && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fadeIn">
+          <div className="max-w-sm sm:max-w-md w-full bg-neutral-900 border border-neutral-800 rounded-3xl p-6 shadow-2xl space-y-4 animate-scaleUp">
+            <div className="flex items-center justify-between border-b border-neutral-800 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-400 flex items-center justify-center">
+                  <Ban className="w-4 h-4 text-rose-400" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-white">Cancelar Cita</h3>
+                  <p className="text-[11px] text-neutral-400">
+                    {cancelModal.appointment.client.full_name} ({cancelModal.appointment.start_time.slice(0, 5)})
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCancelModal((prev) => ({ ...prev, isOpen: false }))}
+                className="text-neutral-500 hover:text-white transition p-1"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <p className="text-neutral-400 text-xs">
+                Selecciona el motivo de cancelación. La cita se moverá al registro de finalizadas del día para mantener las finanzas precisas.
+              </p>
+
+              <label className="text-xs font-semibold text-neutral-300 block">
+                Motivo principal:
+              </label>
+              <div className="space-y-1.5">
+                {[
+                  'Cancelado por el cliente',
+                  'Lluvia extrema / Mal clima',
+                  'Inconveniente mecánico / Moto',
+                  'Fuerza mayor / Imprevisto personal',
+                  'Otro motivo',
+                ].map((reason) => (
+                  <label
+                    key={reason}
+                    onClick={() => setCancelModal((prev) => ({ ...prev, selectedReason: reason }))}
+                    className={`p-2.5 rounded-xl border flex items-center justify-between cursor-pointer transition ${
+                      cancelModal.selectedReason === reason
+                        ? 'bg-rose-500/10 border-rose-500/40 text-rose-300 font-semibold'
+                        : 'bg-neutral-950/70 border-neutral-800 hover:border-neutral-700 text-neutral-300'
+                    }`}
+                  >
+                    <span>{reason}</span>
+                    <input
+                      type="radio"
+                      name="cancelReason"
+                      checked={cancelModal.selectedReason === reason}
+                      onChange={() => {}}
+                      className="w-3.5 h-3.5 text-rose-500 focus:ring-0"
+                    />
+                  </label>
+                ))}
+              </div>
+
+              {cancelModal.selectedReason === 'Otro motivo' && (
+                <div className="space-y-1 pt-1">
+                  <label className="text-[11px] text-neutral-400">
+                    Escribe el motivo detallado:
+                  </label>
+                  <input
+                    type="text"
+                    value={cancelModal.customReason}
+                    onChange={(e) => setCancelModal((prev) => ({ ...prev, customReason: e.target.value }))}
+                    placeholder="Ej. El cliente tuvo que salir de urgencia..."
+                    className="w-full px-3 py-2 bg-neutral-950 border border-neutral-800 rounded-xl text-xs text-white placeholder-neutral-600 focus:outline-none focus:border-rose-500 transition"
+                  />
+                </div>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setCancelModal((prev) => ({ ...prev, isOpen: false }))}
+                className="py-2.5 px-3 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-xs font-semibold text-neutral-300 transition"
+              >
+                No cancelar
+              </button>
+              <button
+                type="button"
+                disabled={cancelModal.isSubmitting}
+                onClick={handleConfirmCancelAppointment}
+                className="py-2.5 px-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition shadow-lg shadow-rose-600/20 disabled:opacity-50"
+              >
+                {cancelModal.isSubmitting ? (
+                  <>
+                    <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                    <span>Cancelando...</span>
+                  </>
+                ) : (
+                  <>
+                    <Ban className="w-3.5 h-3.5" />
+                    <span>Confirmar Cancelación</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 3. Modal Reprogramación Rápida */}
+      {rescheduleModal.isOpen && rescheduleModal.appointment && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fadeIn">
+          <div className="max-w-sm sm:max-w-md w-full bg-neutral-900 border border-neutral-800 rounded-3xl p-6 shadow-2xl space-y-4 animate-scaleUp">
+            <div className="flex items-center justify-between border-b border-neutral-800 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-xl bg-blue-500/10 border border-blue-500/20 text-blue-400 flex items-center justify-center">
+                  <CalendarClock className="w-4 h-4 text-blue-400" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-white">Reprogramación Rápida</h3>
+                  <p className="text-[11px] text-neutral-400">{rescheduleModal.appointment.client.full_name}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRescheduleModal((prev) => ({ ...prev, isOpen: false }))}
+                className="text-neutral-500 hover:text-white transition p-1"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="space-y-3.5 text-xs">
+              {/* Current info pill */}
+              <div className="p-3 bg-neutral-950/80 rounded-2xl border border-neutral-800 flex items-center justify-between">
+                <span className="text-neutral-400">Horario actual:</span>
+                <span className="font-bold text-white font-mono">
+                  {rescheduleModal.appointment.appointment_date} ({rescheduleModal.appointment.start_time.slice(0, 5)})
+                </span>
+              </div>
+
+              {/* Quick action: Pasar a mañana */}
+              <button
+                type="button"
+                onClick={() => {
+                  const tomorrowDateStr = getTomorrowDateString(rescheduleModal.appointment?.appointment_date || selectedDate);
+                  setRescheduleModal((prev) => ({
+                    ...prev,
+                    newDate: tomorrowDateStr,
+                  }));
+                }}
+                className="w-full py-2.5 px-3 rounded-xl bg-blue-500/10 hover:bg-blue-500/20 border border-blue-500/30 text-blue-400 text-xs font-semibold flex items-center justify-center gap-2 transition"
+              >
+                <span>⚡ Pasar cita para Mañana ({getTomorrowDateString(rescheduleModal.appointment.appointment_date)})</span>
+              </button>
+
+              {/* Date and Time inputs */}
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-xs font-medium text-neutral-300">Nueva Fecha:</label>
+                  <input
+                    type="date"
+                    value={rescheduleModal.newDate}
+                    min={selectedDate}
+                    onChange={(e) => setRescheduleModal((prev) => ({ ...prev, newDate: e.target.value }))}
+                    className="w-full px-3 py-2 bg-neutral-950 border border-neutral-800 rounded-xl text-xs text-white focus:outline-none focus:border-amber-500 transition [color-scheme:dark]"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-medium text-neutral-300">Nueva Hora:</label>
+                  <input
+                    type="time"
+                    value={rescheduleModal.newTime}
+                    onChange={(e) => setRescheduleModal((prev) => ({ ...prev, newTime: e.target.value }))}
+                    className="w-full px-3 py-2 bg-neutral-950 border border-neutral-800 rounded-xl text-xs text-white focus:outline-none focus:border-amber-500 transition [color-scheme:dark]"
+                  />
+                </div>
+              </div>
+
+              {/* Checkbox WhatsApp */}
+              <label className="flex items-center gap-2.5 pt-1 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={rescheduleModal.notifyWhatsapp}
+                  onChange={(e) => setRescheduleModal((prev) => ({ ...prev, notifyWhatsapp: e.target.checked }))}
+                  className="w-4 h-4 rounded border-neutral-800 bg-neutral-950 text-emerald-500 focus:ring-0 focus:ring-offset-0 cursor-pointer"
+                />
+                <span className="text-neutral-300 text-xs">
+                  Notificar automáticamente por WhatsApp al cliente
+                </span>
+              </label>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setRescheduleModal((prev) => ({ ...prev, isOpen: false }))}
+                className="py-2.5 px-3 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-xs font-semibold text-neutral-300 transition"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={rescheduleModal.isSubmitting || !rescheduleModal.newDate || !rescheduleModal.newTime}
+                onClick={handleConfirmRescheduleAppointment}
+                className="py-2.5 px-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-neutral-950 font-bold text-xs flex items-center justify-center gap-1.5 transition shadow-lg shadow-amber-500/20 disabled:opacity-50"
+              >
+                {rescheduleModal.isSubmitting ? (
+                  <>
+                    <div className="w-3.5 h-3.5 border-2 border-neutral-950 border-t-transparent rounded-full animate-spin" />
+                    <span>Guardando...</span>
+                  </>
+                ) : (
+                  <>
+                    <Check className="w-3.5 h-3.5" />
+                    <span>Confirmar Cambio</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Floating Toast Notification General */}
+      {toastMessage && (
+        <div className="fixed bottom-6 right-6 z-50 animate-fadeIn pointer-events-none">
+          <div
+            className={`border px-4 py-3 rounded-2xl shadow-2xl flex items-center gap-3 backdrop-blur-md ${
+              toastMessage.type === 'error'
+                ? 'bg-rose-950/95 border-rose-500/40 text-neutral-100'
+                : toastMessage.type === 'info'
+                ? 'bg-blue-950/95 border-blue-500/40 text-neutral-100'
+                : 'bg-neutral-900/95 border-emerald-500/40 text-neutral-100'
+            }`}
+          >
+            <div
+              className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 border ${
+                toastMessage.type === 'error'
+                  ? 'bg-rose-500/20 border-rose-500/40 text-rose-400'
+                  : toastMessage.type === 'info'
+                  ? 'bg-blue-500/20 border-blue-500/40 text-blue-400'
+                  : 'bg-emerald-500/20 border-emerald-500/40 text-emerald-400'
+              }`}
+            >
+              {toastMessage.type === 'error' ? (
+                <XCircle className="w-5 h-5" />
+              ) : toastMessage.type === 'info' ? (
+                <CalendarClock className="w-5 h-5" />
+              ) : (
+                <CheckCircle2 className="w-5 h-5" />
+              )}
+            </div>
+            <div>
+              <div className="text-xs font-bold text-white">{toastMessage.title}</div>
+              <div className="text-[11px] text-neutral-300">{toastMessage.message}</div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Floating Toast Notification for Base Location */}
+      {baseLocationSuccess && (
+        <div className="fixed bottom-6 right-6 z-50 animate-fadeIn pointer-events-none">
+          <div className="bg-neutral-900/95 border border-emerald-500/40 text-neutral-100 px-4 py-3 rounded-2xl shadow-2xl flex items-center gap-3 backdrop-blur-md">
+            <div className="w-8 h-8 rounded-xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-400 flex items-center justify-center shrink-0">
+              <CheckCircle2 className="w-5 h-5 text-emerald-400" />
+            </div>
+            <div>
+              <div className="text-xs font-bold text-white">Ubicación Base Actualizada</div>
+              <div className="text-[11px] text-neutral-400">{baseLocationSuccess}</div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
