@@ -21,7 +21,7 @@ import { supabase } from '@/lib/supabase/client';
 import { Service } from '@/types/database';
 import { findClientByPhone, createAppointment, normalizePhone } from '@/services/booking';
 import { getAvailableSlots, AvailableSlot } from '@/services/availability';
-import { formatCOP } from '@/lib/utils';
+import { formatCOP, formatTravelTime } from '@/lib/utils';
 import DynamicLocationPicker from '@/components/maps/DynamicLocationPicker';
 
 // Default services fallback in case Supabase is empty or connection is offline
@@ -763,7 +763,7 @@ export default function AgendarCitaPage() {
                           isSelected ? 'text-neutral-900/90' : 'text-neutral-400'
                         }`}
                       >
-                        🛵 ~{slot.travelTimeMinutes} min viaje
+                        🛵 ~{formatTravelTime(slot.travelTimeMinutes)} viaje
                       </span>
                     </button>
                   );

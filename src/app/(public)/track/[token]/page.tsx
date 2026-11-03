@@ -18,7 +18,7 @@ import {
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase/client';
 import { AppointmentStatus, BarberConfig } from '@/types/database';
-import { formatCOP } from '@/lib/utils';
+import { formatCOP, formatTravelTime } from '@/lib/utils';
 import DynamicRouteTrackerMap from '@/components/maps/DynamicRouteTrackerMap';
 
 interface TrackingData {
@@ -368,7 +368,7 @@ function TrackLiveView({
               Recorrido en Moto (OSRM + OpenStreetMap)
             </span>
             <span className="text-[11px] text-neutral-500 font-mono">
-              ~{appointment.travel_time_minutes} min tiempo estimado
+              ~{formatTravelTime(appointment.travel_time_minutes)} tiempo estimado
             </span>
           </div>
 

@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
   Calendar,
+  CalendarDays,
   Clock,
   DollarSign,
   AlertTriangle,
@@ -24,6 +25,7 @@ import {
   ChevronRight,
   ChevronDown,
   ShieldAlert,
+  ShieldCheck,
   Sparkles,
   LogOut,
   Banknote,
@@ -40,9 +42,19 @@ import {
   CalendarClock,
   Ban,
   Send,
+  CreditCard,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase/client';
-import { AppointmentStatus, AppointmentWithDetails, PaymentMethod, BarberConfig, Service } from '@/types/database';
+import {
+  AppointmentStatus,
+  AppointmentWithDetails,
+  PaymentMethod,
+  BankEntity,
+  TransferItem,
+  CustomBankConfig,
+  BarberConfig,
+  Service,
+} from '@/types/database';
 import {
   getAppointmentsByDate,
   updateAppointmentStatus,
@@ -59,6 +71,7 @@ import {
 import {
   getBarberConfig,
   updateBarberConfig,
+  DEFAULT_CUSTOM_BANKS,
   getAllServices,
   createService,
   updateService,
@@ -66,12 +79,37 @@ import {
   deleteService,
 } from '@/services/settings';
 import { logoutAdmin } from '@/services/auth';
-import { formatCOP } from '@/lib/utils';
+import { formatCOP, formatTravelTime } from '@/lib/utils';
 import DynamicLocationPicker from '@/components/maps/DynamicLocationPicker';
+import MonthlyCalendarView from '@/components/dashboard/MonthlyCalendarView';
 
-type DashboardTab = 'ruta' | 'recordatorios' | 'clientes' | 'finanzas' | 'ajustes';
+type DashboardTab = 'ruta' | 'recordatorios' | 'calendario' | 'clientes' | 'finanzas' | 'ajustes';
 
-export default function BarberDashboardPage() {
+function getTodayString(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function getTomorrowString(): string {
+  const tomorrow = new Date();
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  const y = tomorrow.getFullYear();
+  const m = String(tomorrow.getMonth() + 1).padStart(2, '0');
+  const d = String(tomorrow.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function getCurrentMonthString(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  return `${y}-${m}`;
+}
+
+function BarberDashboardContent() {
   const router = useRouter();
   const [activeTab, setActiveTab] = useState<DashboardTab>('ruta');
 
@@ -94,25 +132,25 @@ export default function BarberDashboardPage() {
     setConfirmModal((prev) => ({ ...prev, isOpen: false }));
   };
 
-  // Service Closure & Payment Modal State
+  // Service Closure & Payment Modal State (Supports Multi-Transfer Breakdown)
   const [closureModal, setClosureModal] = useState<{
     isOpen: boolean;
     appointment: AppointmentWithDetails | null;
     paymentMethod: PaymentMethod;
     cashAmount: number;
-    transferAmount: number;
+    transfers: TransferItem[];
     error: string | null;
   }>({
     isOpen: false,
     appointment: null,
     paymentMethod: 'efectivo',
     cashAmount: 0,
-    transferAmount: 0,
+    transfers: [],
     error: null,
   });
 
   const closeClosureModal = () => {
-    setClosureModal((prev) => ({ ...prev, isOpen: false, appointment: null, error: null }));
+    setClosureModal((prev) => ({ ...prev, isOpen: false, appointment: null, error: null, transfers: [] }));
   };
 
   const handleLogout = () => {
@@ -131,11 +169,11 @@ export default function BarberDashboardPage() {
     });
   };
 
-  // Dates state (initialized on mount for Next.js prerender compatibility)
-  const [selectedDate, setSelectedDate] = useState('2026-10-30');
-  const [todayStr, setTodayStr] = useState('2026-10-30');
-  const [tomorrowStr, setTomorrowStr] = useState('2026-10-31');
-  const [currentMonth, setCurrentMonth] = useState('2026-10');
+  // Dates state (initialized directly with current local date to eliminate race conditions)
+  const [selectedDate, setSelectedDate] = useState<string>(getTodayString);
+  const [todayStr, setTodayStr] = useState<string>(getTodayString);
+  const [tomorrowStr, setTomorrowStr] = useState<string>(getTomorrowString);
+  const [currentMonth, setCurrentMonth] = useState<string>(getCurrentMonthString);
 
   // Tab 1: Ruta
   const [appointments, setAppointments] = useState<AppointmentWithDetails[]>([]);
@@ -165,6 +203,22 @@ export default function BarberDashboardPage() {
   const [isSavingBaseLocation, setIsSavingBaseLocation] = useState(false);
   const [baseLocationSaved, setBaseLocationSaved] = useState(false);
   const [baseLocationSuccess, setBaseLocationSuccess] = useState<string | null>(null);
+
+  // Cuentas de Transferencia Bancaria Dinámicas
+  const [banksList, setBanksList] = useState<CustomBankConfig[]>(DEFAULT_CUSTOM_BANKS);
+  const [newBankName, setNewBankName] = useState('');
+  const [editingBank, setEditingBank] = useState<{ id: string; label: string } | null>(null);
+  const [isSavingBanks, setIsSavingBanks] = useState(false);
+  const [banksSuccessMsg, setBanksSuccessMsg] = useState<string | null>(null);
+
+  // Dynamic active banks for payment closure modal
+  const availableBanks = useMemo<{ id: string; label: string }[]>(() => {
+    const list = barberConfig?.custom_banks && barberConfig.custom_banks.length > 0
+      ? barberConfig.custom_banks
+      : banksList;
+    const active = list.filter((b) => b.active);
+    return active.length > 0 ? active : DEFAULT_CUSTOM_BANKS;
+  }, [barberConfig, banksList]);
 
   const [allServices, setAllServices] = useState<Service[]>([]);
   const [isLoadingServices, setIsLoadingServices] = useState(false);
@@ -254,27 +308,15 @@ export default function BarberDashboardPage() {
     isSubmitting: false,
   });
 
-  // Initialize dates on mount
+  // Synchronize dates if the day changes while the dashboard is open
   useEffect(() => {
-    const now = new Date();
-    const y = now.getFullYear();
-    const m = String(now.getMonth() + 1).padStart(2, '0');
-    const d = String(now.getDate()).padStart(2, '0');
-    const today = `${y}-${m}-${d}`;
-    
-    const tomorrowDate = new Date(now);
-    tomorrowDate.setDate(tomorrowDate.getDate() + 1);
-    const ty = tomorrowDate.getFullYear();
-    const tm = String(tomorrowDate.getMonth() + 1).padStart(2, '0');
-    const td = String(tomorrowDate.getDate()).padStart(2, '0');
-    const tomorrow = `${ty}-${tm}-${td}`;
+    const today = getTodayString();
+    const tomorrow = getTomorrowString();
+    const month = getCurrentMonthString();
 
-    const month = `${y}-${m}`;
-
-    setTodayStr(today);
-    setSelectedDate(today);
-    setTomorrowStr(tomorrow);
-    setCurrentMonth(month);
+    setTodayStr((prev) => (prev !== today ? today : prev));
+    setTomorrowStr((prev) => (prev !== tomorrow ? tomorrow : prev));
+    setCurrentMonth((prev) => (prev !== month ? month : prev));
   }, []);
 
   // Check URL query on mount for direct tab navigation (e.g. /dashboard?tab=ajustes)
@@ -282,41 +324,53 @@ export default function BarberDashboardPage() {
     if (typeof window !== 'undefined') {
       const searchParams = new URLSearchParams(window.location.search);
       const tabParam = searchParams.get('tab') as DashboardTab;
-      if (tabParam && ['ruta', 'recordatorios', 'clientes', 'finanzas', 'ajustes'].includes(tabParam)) {
+      if (tabParam && ['ruta', 'recordatorios', 'calendario', 'clientes', 'finanzas', 'ajustes'].includes(tabParam)) {
         setActiveTab(tabParam);
       }
     }
+
+    // Load initial barber configuration and payment accounts
+    getBarberConfig().then((cfg) => {
+      setBarberConfig(cfg);
+      if (cfg.custom_banks && cfg.custom_banks.length > 0) {
+        setBanksList(cfg.custom_banks);
+      }
+    });
   }, []);
 
   // Fetch appointments when selectedDate changes (Strict Date Filtering + Realtime)
   useEffect(() => {
     if (!selectedDate) return;
+    let isCurrent = true;
     setIsLoadingAppointments(true);
+
     getAppointmentsByDate(selectedDate)
       .then((data) => {
+        if (!isCurrent) return;
         // Strict filter to guarantee ONLY selectedDate appointments are stored
         const filtered = data.filter((a) => a.appointment_date === selectedDate);
         setAppointments(filtered);
         setIsLoadingAppointments(false);
       })
       .catch((err) => {
+        if (!isCurrent) return;
         console.error('Error loading appointments:', err);
         setIsLoadingAppointments(false);
       });
 
-    // Realtime listener for selectedDate
+    // Realtime listener for appointments (listens to all changes to capture reschedules to/from selectedDate)
     const channel = supabase
-      .channel(`dashboard-date-${selectedDate}`)
+      .channel(`dashboard-realtime-appointments-${selectedDate}`)
       .on(
         'postgres_changes',
         {
           event: '*',
           schema: 'public',
           table: 'appointments',
-          filter: `appointment_date=eq.${selectedDate}`,
         },
         () => {
           getAppointmentsByDate(selectedDate).then((data) => {
+            if (!isCurrent) return;
             setAppointments(data.filter((a) => a.appointment_date === selectedDate));
           });
         }
@@ -324,13 +378,18 @@ export default function BarberDashboardPage() {
       .subscribe();
 
     return () => {
+      isCurrent = false;
       supabase.removeChannel(channel);
     };
   }, [selectedDate]);
 
   // Load Tab-specific data on tab switch
   useEffect(() => {
-    if (activeTab === 'recordatorios' && tomorrowStr) {
+    if (activeTab === 'ruta' && selectedDate) {
+      getAppointmentsByDate(selectedDate).then((data) => {
+        setAppointments(data.filter((a) => a.appointment_date === selectedDate));
+      });
+    } else if (activeTab === 'recordatorios' && tomorrowStr) {
       setIsLoadingTomorrow(true);
       getAppointmentsByDate(tomorrowStr)
         .then((data) => {
@@ -360,12 +419,15 @@ export default function BarberDashboardPage() {
         .then(([cfg, svcs]) => {
           setBarberConfig(cfg);
           setConfigForm(cfg);
+          if (cfg.custom_banks && cfg.custom_banks.length > 0) {
+            setBanksList(cfg.custom_banks);
+          }
           setAllServices(svcs);
           setIsLoadingServices(false);
         })
         .catch(() => setIsLoadingServices(false));
     }
-  }, [activeTab, tomorrowStr, currentMonth]);
+  }, [activeTab, tomorrowStr, currentMonth, selectedDate]);
 
   // Handle client search debounce
   useEffect(() => {
@@ -428,7 +490,7 @@ export default function BarberDashboardPage() {
 
       const trackingUrl = `${baseUrl}/track/${app.tracking_token}`;
       const msg = encodeURIComponent(
-        `¡Voy en camino a tu ubicación! 🛵 Llego en aprox. ${app.travel_time_minutes} min. Sigue mi recorrido aquí: ${trackingUrl}`
+        `¡Voy en camino a tu ubicación! 🛵 Llego en aprox. ${formatTravelTime(app.travel_time_minutes)}. Sigue mi recorrido aquí: ${trackingUrl}`
       );
       window.open(`https://wa.me/57${app.client.phone.slice(-10)}?text=${msg}`, '_blank');
     }
@@ -453,14 +515,145 @@ export default function BarberDashboardPage() {
 
   const handleActionCompletada = (app: AppointmentWithDetails) => {
     const total = Number(app.price || 0);
+    const initialBank = (availableBanks[0]?.id as BankEntity) || 'nequi';
     setClosureModal({
       isOpen: true,
       appointment: app,
       paymentMethod: 'efectivo',
       cashAmount: total,
-      transferAmount: 0,
+      transfers: [
+        {
+          id: `tr-${Date.now()}-1`,
+          bank: initialBank,
+          amount: 0,
+        },
+      ],
       error: null,
     });
+  };
+
+  const handleAddTransferRow = () => {
+    if (closureModal.transfers.length >= 3) return;
+    const total = Number(closureModal.appointment?.price || 0);
+    const cash = closureModal.paymentMethod === 'mixto' ? Number(closureModal.cashAmount) || 0 : 0;
+    const currentSum = closureModal.transfers.reduce((acc, t) => acc + (Number(t.amount) || 0), 0);
+    const remaining = Math.max(0, total - (cash + currentSum));
+
+    const usedBanks = new Set(closureModal.transfers.map((t) => t.bank));
+    const nextBank =
+      (availableBanks.find((b) => !usedBanks.has(b.id))?.id as BankEntity) ||
+      (availableBanks[0]?.id as BankEntity) ||
+      'otro';
+
+    setClosureModal((prev) => ({
+      ...prev,
+      transfers: [
+        ...prev.transfers,
+        {
+          id: `tr-${Date.now()}-${prev.transfers.length + 1}`,
+          bank: nextBank,
+          amount: remaining,
+        },
+      ],
+      error: null,
+    }));
+  };
+
+  const handleToggleBank = (id: string) => {
+    setBanksList((prev) =>
+      prev.map((b) => (b.id === id ? { ...b, active: !b.active } : b))
+    );
+  };
+
+  const handleAddCustomBank = () => {
+    const trimmed = newBankName.trim();
+    if (!trimmed) return;
+    const id = trimmed.toLowerCase().replace(/[^a-z0-9]/g, '_');
+    if (banksList.some((b) => b.id === id || b.label.toLowerCase() === trimmed.toLowerCase())) {
+      showToast('Banco existente', 'Ya existe una cuenta con este nombre.', 'error');
+      return;
+    }
+    setBanksList((prev) => [...prev, { id, label: trimmed, active: true }]);
+    setNewBankName('');
+  };
+
+  const handleStartEditBank = (bank: CustomBankConfig) => {
+    setEditingBank({ id: bank.id, label: bank.label });
+  };
+
+  const handleSaveEditBank = () => {
+    if (!editingBank) return;
+    const trimmed = editingBank.label.trim();
+    if (!trimmed) {
+      showToast('Nombre requerido', 'El nombre del banco no puede estar vacío.', 'error');
+      return;
+    }
+    setBanksList((prev) =>
+      prev.map((b) => (b.id === editingBank.id ? { ...b, label: trimmed } : b))
+    );
+    setEditingBank(null);
+    showToast('Banco modificado', `Nombre actualizado a "${trimmed}". Recuerda guardar los cambios.`);
+  };
+
+  const handleCancelEditBank = () => {
+    setEditingBank(null);
+  };
+
+  const handleDeleteBank = (id: string) => {
+    if (banksList.length <= 1) {
+      showToast('Acción no permitida', 'Debes conservar al menos una cuenta de transferencia.', 'error');
+      return;
+    }
+    setBanksList((prev) => prev.filter((b) => b.id !== id));
+  };
+
+  const handleSaveBanks = async () => {
+    if (!barberConfig?.id) return;
+    setIsSavingBanks(true);
+    const res = await updateBarberConfig(barberConfig.id, {
+      custom_banks: banksList,
+    });
+    setIsSavingBanks(false);
+    if (res.success && res.data) {
+      setBarberConfig(res.data);
+      setBanksSuccessMsg('¡Cuentas de transferencia guardadas con éxito!');
+      showToast('Cuentas Guardadas', 'Tus bancos de transferencia se actualizaron correctamente.');
+      setTimeout(() => setBanksSuccessMsg(null), 3000);
+    } else {
+      showToast('Error', res.error || 'No se pudieron guardar las cuentas.', 'error');
+    }
+  };
+
+  const handleRemoveTransferRow = (id: string) => {
+    if (closureModal.transfers.length <= 1) return;
+    setClosureModal((prev) => ({
+      ...prev,
+      transfers: prev.transfers.filter((t) => t.id !== id),
+      error: null,
+    }));
+  };
+
+  const handleUpdateTransferRow = (id: string, updates: Partial<TransferItem>) => {
+    setClosureModal((prev) => ({
+      ...prev,
+      transfers: prev.transfers.map((t) => (t.id === id ? { ...t, ...updates } : t)),
+      error: null,
+    }));
+  };
+
+  const handleFillTransferRemaining = (targetId: string) => {
+    const total = Number(closureModal.appointment?.price || 0);
+    const cash = closureModal.paymentMethod === 'mixto' ? Number(closureModal.cashAmount) || 0 : 0;
+    const otherTransfers = closureModal.transfers
+      .filter((t) => t.id !== targetId)
+      .reduce((acc, t) => acc + (Number(t.amount) || 0), 0);
+    const remaining = Math.max(0, total - (cash + otherTransfers));
+
+    setClosureModal((prev) => ({
+      ...prev,
+      transfers: prev.transfers.map((t) => (t.id === targetId ? { ...t, amount: remaining } : t)),
+      error: null,
+    }));
   };
 
   const handleConfirmServiceClosure = async () => {
@@ -468,22 +661,40 @@ export default function BarberDashboardPage() {
     const app = closureModal.appointment;
     const total = Number(app.price || 0);
 
-    if (closureModal.paymentMethod === 'mixto') {
-      const sum = closureModal.cashAmount + closureModal.transferAmount;
-      if (sum !== total) {
+    const cash = closureModal.paymentMethod === 'transferencia' ? 0 : Number(closureModal.cashAmount) || 0;
+    const sumTransfers = closureModal.paymentMethod === 'efectivo'
+      ? 0
+      : closureModal.transfers.reduce((acc, t) => acc + (Number(t.amount) || 0), 0);
+
+    if (closureModal.paymentMethod === 'transferencia') {
+      if (sumTransfers !== total) {
         setClosureModal((prev) => ({
           ...prev,
-          error: `La suma de efectivo y transferencia (${formatCOP(sum)}) debe ser exactamente igual al total del servicio (${formatCOP(total)}).`,
+          error: `El total de las transferencias (${formatCOP(sumTransfers)}) debe ser exactamente igual a la tarifa del servicio (${formatCOP(total)}).`,
+        }));
+        return;
+      }
+    } else if (closureModal.paymentMethod === 'mixto') {
+      const sumTotal = cash + sumTransfers;
+      if (sumTotal !== total) {
+        setClosureModal((prev) => ({
+          ...prev,
+          error: `La suma de efectivo y transferencias (${formatCOP(sumTotal)}) debe ser exactamente igual a la tarifa del servicio (${formatCOP(total)}).`,
         }));
         return;
       }
     }
 
+    const activeTransfers = closureModal.paymentMethod === 'efectivo'
+      ? []
+      : closureModal.transfers.filter((t) => Number(t.amount) > 0);
+
     setActionLoadingId(app.id);
     const success = await completeAppointment(app.id, app.client_id, {
       payment_method: closureModal.paymentMethod,
-      cash_amount: closureModal.cashAmount,
-      transfer_amount: closureModal.transferAmount,
+      cash_amount: cash,
+      transfer_amount: sumTransfers,
+      transfer_breakdown: activeTransfers,
     });
     setActionLoadingId(null);
 
@@ -495,8 +706,9 @@ export default function BarberDashboardPage() {
                 ...a,
                 status: 'completada',
                 payment_method: closureModal.paymentMethod,
-                cash_amount: closureModal.cashAmount,
-                transfer_amount: closureModal.transferAmount,
+                cash_amount: cash,
+                transfer_amount: sumTransfers,
+                transfer_breakdown: activeTransfers,
               }
             : a
         )
@@ -674,6 +886,11 @@ export default function BarberDashboardPage() {
           `La cita de ${app.client.full_name} se reprogramó para las ${newTime}.`
         );
       }
+
+      // Re-fetch in background to ensure total synchronization
+      getAppointmentsByDate(selectedDate).then((data) => {
+        setAppointments(data.filter((a) => a.appointment_date === selectedDate));
+      });
     } else {
       showToast('Error al Reprogramar', 'No se pudo reprogramar la cita en la base de datos.', 'error');
     }
@@ -943,7 +1160,7 @@ export default function BarberDashboardPage() {
                 {app.start_time.slice(0, 5)} - {app.end_time.slice(0, 5)}
               </span>
               <span className="px-2.5 py-0.5 rounded-lg bg-blue-500/10 text-blue-400 border border-blue-500/20 text-[11px] font-mono flex items-center gap-1">
-                🛵 ~{app.travel_time_minutes} min viaje
+                🛵 ~{formatTravelTime(app.travel_time_minutes)} viaje
               </span>
             </div>
           </div>
@@ -1193,11 +1410,11 @@ export default function BarberDashboardPage() {
             <button
               type="button"
               onClick={handleLogout}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 hover:border-rose-500/40 text-neutral-300 hover:text-rose-400 text-xs font-semibold transition shadow-sm"
-              title="Cerrar sesión"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-300 hover:text-rose-200 text-xs font-bold transition shadow-sm"
+              title="Cerrar sesión de administrador"
             >
-              <LogOut className="w-3.5 h-3.5" />
-              <span>Salir</span>
+              <LogOut className="w-3.5 h-3.5 text-rose-400" />
+              <span>Cerrar Sesión</span>
             </button>
           </div>
         </div>
@@ -1230,6 +1447,19 @@ export default function BarberDashboardPage() {
           >
             <BellRing className="w-3.5 h-3.5" />
             Recordatorios
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('calendario')}
+            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+              activeTab === 'calendario'
+                ? 'bg-amber-500 text-neutral-950 shadow-md shadow-amber-500/20'
+                : 'text-neutral-400 hover:text-white hover:bg-neutral-800/60'
+            }`}
+          >
+            <CalendarDays className="w-3.5 h-3.5" />
+            Calendario
           </button>
 
           <button
@@ -1326,7 +1556,7 @@ export default function BarberDashboardPage() {
                   <span className="text-xs font-medium">Tiempo en Moto</span>
                   <Clock className="w-3.5 h-3.5 text-blue-400" />
                 </div>
-                <div className="text-xl sm:text-2xl font-bold text-white">{dayStats.travelMins} min</div>
+                <div className="text-xl sm:text-2xl font-bold text-white">{formatTravelTime(dayStats.travelMins)}</div>
                 <p className="text-[11px] text-neutral-500 mt-0.5">Calculado con OSRM</p>
               </div>
 
@@ -1507,6 +1737,19 @@ export default function BarberDashboardPage() {
               </div>
             )}
           </div>
+        )}
+
+        {/* ================================================================= */}
+        {/* TAB: CALENDARIO MENSUAL DE PROYECCIÓN                             */}
+        {/* ================================================================= */}
+        {activeTab === 'calendario' && (
+          <MonthlyCalendarView
+            todayStr={todayStr}
+            onSelectDateForRoute={(targetDate) => {
+              setSelectedDate(targetDate);
+              setActiveTab('ruta');
+            }}
+          />
         )}
 
         {/* ================================================================= */}
@@ -2173,6 +2416,215 @@ export default function BarberDashboardPage() {
                 </div>
               )}
             </div>
+
+            {/* SECCIÓN 4: CUENTAS Y MÉTODOS DE TRANSFERENCIA */}
+            <div className="bg-neutral-900/90 border border-neutral-800 rounded-3xl p-5 sm:p-6 space-y-5 shadow-xl">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-neutral-800/80 pb-3">
+                <div className="flex items-center gap-2">
+                  <CreditCard className="w-4 h-4 text-blue-400" />
+                  <h3 className="text-sm font-bold text-white">Cuentas y Métodos de Transferencia</h3>
+                </div>
+                {banksSuccessMsg && (
+                  <span className="text-xs font-semibold text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-3 py-1 rounded-full animate-fadeIn">
+                    {banksSuccessMsg}
+                  </span>
+                )}
+              </div>
+
+              <p className="text-xs text-neutral-400 leading-relaxed">
+                Activa o desactiva las entidades bancarias y billeteras digitales donde recibes pagos. Las cuentas activas se mostrarán automáticamente en el selector del modal de cobro.
+              </p>
+
+              {/* Lista de Bancos Configurados */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {banksList.map((bank) => (
+                  <div
+                    key={bank.id}
+                    className={`p-3 rounded-2xl border flex items-center justify-between transition-all ${
+                      bank.active
+                        ? 'bg-neutral-950/80 border-blue-500/30'
+                        : 'bg-neutral-950/40 border-neutral-800 opacity-60'
+                    }`}
+                  >
+                    {editingBank?.id === bank.id ? (
+                      <div className="flex-1 flex items-center gap-2 animate-fadeIn">
+                        <input
+                          type="text"
+                          value={editingBank.label}
+                          onChange={(e) => setEditingBank({ ...editingBank, label: e.target.value })}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleSaveEditBank();
+                            } else if (e.key === 'Escape') {
+                              handleCancelEditBank();
+                            }
+                          }}
+                          placeholder="Nombre del banco"
+                          className="flex-1 px-3 py-1.5 bg-neutral-900 border border-blue-500 rounded-xl text-xs text-white focus:outline-none font-semibold"
+                          autoFocus
+                        />
+                        <button
+                          type="button"
+                          onClick={handleSaveEditBank}
+                          className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-1 transition shadow-sm shrink-0"
+                          title="Guardar nombre"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span className="hidden sm:inline">Listo</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleCancelEditBank}
+                          className="p-1.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-neutral-400 hover:text-white transition shrink-0"
+                          title="Cancelar"
+                        >
+                          <XCircle className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div
+                            className={`w-8 h-8 rounded-xl flex items-center justify-center font-bold text-xs shrink-0 ${
+                              bank.active
+                                ? 'bg-blue-500/20 text-blue-300 border border-blue-500/30'
+                                : 'bg-neutral-800 text-neutral-500'
+                            }`}
+                          >
+                            {bank.label.slice(0, 2).toUpperCase()}
+                          </div>
+                          <div className="min-w-0">
+                            <span className="text-xs font-bold text-white block truncate">{bank.label}</span>
+                            <span className="text-[10px] text-neutral-400">
+                              {bank.active ? 'Habilitado en cobro' : 'Inactivo'}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {/* Toggle Activo/Inactivo */}
+                          <button
+                            type="button"
+                            onClick={() => handleToggleBank(bank.id)}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition flex items-center gap-1 ${
+                              bank.active
+                                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                                : 'bg-neutral-800 text-neutral-400 hover:text-white'
+                            }`}
+                          >
+                            {bank.active ? (
+                              <>
+                                <Check className="w-3 h-3" />
+                                <span>Activo</span>
+                              </>
+                            ) : (
+                              <span>Inactivo</span>
+                            )}
+                          </button>
+
+                          {/* Botón Editar Nombre (ubicado a la derecha, junto a Eliminar) */}
+                          <button
+                            type="button"
+                            onClick={() => handleStartEditBank(bank)}
+                            className="p-1.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-neutral-300 hover:text-white transition"
+                            title="Editar nombre del banco"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                          </button>
+
+                          {/* Botón Eliminar Banco */}
+                          {banksList.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteBank(bank.id)}
+                              className="p-1.5 rounded-lg text-neutral-500 hover:text-rose-400 hover:bg-rose-500/10 transition"
+                              title="Eliminar banco"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </>
+                    )}
+                  </div>
+                ))}
+              </div>
+
+              {/* Formulario para Añadir Nuevo Banco */}
+              <div className="p-3.5 rounded-2xl bg-neutral-950/90 border border-neutral-800/80 space-y-3">
+                <label className="text-[11px] font-semibold text-neutral-300 flex items-center gap-1.5">
+                  <Plus className="w-3.5 h-3.5 text-blue-400" />
+                  <span>Añadir otra entidad bancaria o billetera digital</span>
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={newBankName}
+                    onChange={(e) => setNewBankName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddCustomBank();
+                      }
+                    }}
+                    placeholder="Ej. Banco de Bogotá, Dale, Lulo Bank..."
+                    className="flex-1 px-3.5 py-2.5 bg-neutral-900 border border-neutral-800 rounded-xl text-xs text-neutral-200 placeholder:text-neutral-600 focus:outline-none focus:border-blue-500 transition"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddCustomBank}
+                    className="py-2.5 px-3.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs flex items-center gap-1.5 transition shrink-0 shadow-lg shadow-blue-600/20"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>Añadir</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Botón Guardar Cuentas */}
+              <div className="pt-1 flex justify-end">
+                <button
+                  type="button"
+                  disabled={isSavingBanks}
+                  onClick={handleSaveBanks}
+                  className="py-2.5 px-5 rounded-xl bg-amber-500 hover:bg-amber-400 text-neutral-950 font-black text-xs flex items-center gap-2 transition shadow-lg shadow-amber-500/20 disabled:opacity-50"
+                >
+                  {isSavingBanks ? (
+                    <>
+                      <div className="w-3.5 h-3.5 border-2 border-neutral-950 border-t-transparent rounded-full animate-spin" />
+                      <span>Guardando...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Guardar Cuentas de Transferencia</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {/* SECCIÓN 5: SEGURIDAD & SESIÓN */}
+            <div className="bg-neutral-900/90 border border-neutral-800 rounded-3xl p-5 sm:p-6 space-y-4 shadow-xl">
+              <div className="flex items-center gap-2 border-b border-neutral-800/80 pb-3">
+                <ShieldCheck className="w-4 h-4 text-rose-400" />
+                <h3 className="text-sm font-bold text-white">Seguridad y Sesión del Administrador</h3>
+              </div>
+              <p className="text-xs text-neutral-400 leading-relaxed">
+                Tu sesión como barbero administrador está protegida mediante cookies seguras y Supabase Auth. Si terminaste tu jornada o te encuentras en un dispositivo compartido, cierra tu sesión aquí para evitar accesos no autorizados.
+              </p>
+              <div className="pt-2 flex justify-start">
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className="py-2.5 px-4 rounded-xl bg-rose-600/20 hover:bg-rose-600/30 border border-rose-500/40 text-rose-300 font-bold text-xs flex items-center gap-2 transition shadow-md hover:scale-[1.01]"
+                >
+                  <LogOut className="w-4 h-4 text-rose-400" />
+                  <span>Cerrar Sesión del Barbero</span>
+                </button>
+              </div>
+            </div>
           </div>
         )}
       </main>
@@ -2180,7 +2632,7 @@ export default function BarberDashboardPage() {
       {/* Modal de Cierre de Servicio y Registro de Pago */}
       {closureModal.isOpen && closureModal.appointment && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fadeIn">
-          <div className="max-w-xs sm:max-w-md w-full bg-neutral-900 border border-neutral-800 rounded-3xl p-6 shadow-2xl space-y-4 animate-scaleUp">
+          <div className="max-w-xs sm:max-w-md w-full bg-neutral-900 border border-neutral-800 rounded-3xl p-5 sm:p-6 shadow-2xl space-y-4 animate-scaleUp max-h-[92vh] overflow-y-auto">
             {/* Header */}
             <div className="text-center space-y-1">
               <span className="text-[10px] font-bold uppercase tracking-wider text-amber-400">
@@ -2221,7 +2673,6 @@ export default function BarberDashboardPage() {
                       ...prev,
                       paymentMethod: 'efectivo',
                       cashAmount: total,
-                      transferAmount: 0,
                       error: null,
                     }));
                   }}
@@ -2240,13 +2691,21 @@ export default function BarberDashboardPage() {
                   type="button"
                   onClick={() => {
                     const total = Number(closureModal.appointment?.price || 0);
-                    setClosureModal((prev) => ({
-                      ...prev,
-                      paymentMethod: 'transferencia',
-                      cashAmount: 0,
-                      transferAmount: total,
-                      error: null,
-                    }));
+                    setClosureModal((prev) => {
+                      const currentTransfers = prev.transfers.length > 0
+                        ? prev.transfers
+                        : [{ id: `tr-${Date.now()}-1`, bank: 'nequi' as BankEntity, amount: total }];
+                      const updated = currentTransfers.length === 1
+                        ? [{ ...currentTransfers[0], amount: total }]
+                        : currentTransfers;
+                      return {
+                        ...prev,
+                        paymentMethod: 'transferencia',
+                        cashAmount: 0,
+                        transfers: updated,
+                        error: null,
+                      };
+                    });
                   }}
                   className={`p-3 rounded-2xl border text-center transition flex flex-col items-center justify-center gap-1.5 ${
                     closureModal.paymentMethod === 'transferencia'
@@ -2264,13 +2723,22 @@ export default function BarberDashboardPage() {
                   onClick={() => {
                     const total = Number(closureModal.appointment?.price || 0);
                     const half = Math.floor(total / 2);
-                    setClosureModal((prev) => ({
-                      ...prev,
-                      paymentMethod: 'mixto',
-                      cashAmount: half,
-                      transferAmount: total - half,
-                      error: null,
-                    }));
+                    const transferHalf = total - half;
+                    setClosureModal((prev) => {
+                      const currentTransfers = prev.transfers.length > 0
+                        ? prev.transfers
+                        : [{ id: `tr-${Date.now()}-1`, bank: 'nequi' as BankEntity, amount: transferHalf }];
+                      const updated = currentTransfers.length === 1
+                        ? [{ ...currentTransfers[0], amount: transferHalf }]
+                        : currentTransfers;
+                      return {
+                        ...prev,
+                        paymentMethod: 'mixto',
+                        cashAmount: half,
+                        transfers: updated,
+                        error: null,
+                      };
+                    });
                   }}
                   className={`p-3 rounded-2xl border text-center transition flex flex-col items-center justify-center gap-1.5 ${
                     closureModal.paymentMethod === 'mixto'
@@ -2284,82 +2752,221 @@ export default function BarberDashboardPage() {
               </div>
             </div>
 
-            {/* Inputs for Mixed Payment */}
-            {closureModal.paymentMethod === 'mixto' && (
+            {/* Panel de Efectivo Puro */}
+            {closureModal.paymentMethod === 'efectivo' && (
+              <div className="p-3.5 rounded-2xl bg-neutral-950/90 border border-neutral-800 flex items-center gap-3 animate-fadeIn">
+                <div className="w-10 h-10 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-400 flex items-center justify-center shrink-0">
+                  <Banknote className="w-5 h-5" />
+                </div>
+                <div>
+                  <span className="text-xs font-bold text-white block">Cobro 100% en Efectivo</span>
+                  <span className="text-[11px] text-neutral-400">
+                    Recibe {formatCOP(closureModal.appointment.price)} en mano. No requiere cuentas bancarias.
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {/* Panel de Transferencias y Mixto */}
+            {closureModal.paymentMethod !== 'efectivo' && (
               <div className="p-3.5 rounded-2xl bg-neutral-950/90 border border-neutral-800 space-y-3 animate-fadeIn">
-                <div className="grid grid-cols-2 gap-2.5">
-                  <div className="space-y-1">
-                    <label className="text-[11px] font-semibold text-neutral-400 flex items-center gap-1">
-                      <Banknote className="w-3.5 h-3.5 text-amber-400" />
-                      Efectivo (COP)
+                {/* Input de Efectivo si es método Mixto */}
+                {closureModal.paymentMethod === 'mixto' && (
+                  <div className="space-y-1.5 pb-3 border-b border-neutral-800/80">
+                    <div className="flex items-center justify-between">
+                      <label className="text-[11px] font-semibold text-neutral-300 flex items-center gap-1.5">
+                        <Banknote className="w-3.5 h-3.5 text-amber-400" />
+                        Efectivo en Mano (COP)
+                      </label>
+                      <span className="text-[10px] font-mono text-amber-400/90">
+                        {formatCOP(closureModal.cashAmount)}
+                      </span>
+                    </div>
+                    <div className="relative">
+                      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-500 text-xs font-mono">$</span>
+                      <input
+                        type="number"
+                        inputMode="numeric"
+                        pattern="[0-9]*"
+                        min={0}
+                        value={closureModal.cashAmount || ''}
+                        placeholder="0"
+                        onChange={(e) => {
+                          const val = Math.max(0, Number(e.target.value) || 0);
+                          setClosureModal((prev) => ({
+                            ...prev,
+                            cashAmount: val,
+                            error: null,
+                          }));
+                        }}
+                        className="w-full pl-7 pr-3 py-2 bg-neutral-900 border border-neutral-700 rounded-xl text-xs text-white focus:outline-none focus:border-amber-500 font-mono"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {/* Desglose de Transferencias Bancarias (Hasta 3 cuentas) */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <label className="text-[11px] font-semibold text-neutral-300 flex items-center gap-1.5">
+                      <Smartphone className="w-3.5 h-3.5 text-blue-400" />
+                      <span>Cuentas de Transferencia</span>
+                      <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-neutral-800 text-neutral-400 font-mono">
+                        {closureModal.transfers.length}/3
+                      </span>
                     </label>
-                    <input
-                      type="number"
-                      inputMode="numeric"
-                      pattern="[0-9]*"
-                      min={0}
-                      value={closureModal.cashAmount || ''}
-                      onChange={(e) => {
-                        const val = Math.max(0, Number(e.target.value) || 0);
-                        setClosureModal((prev) => ({
-                          ...prev,
-                          cashAmount: val,
-                          error: null,
-                        }));
-                      }}
-                      className="w-full px-3 py-2 bg-neutral-900 border border-neutral-700 rounded-xl text-xs text-white focus:outline-none focus:border-amber-500 font-mono"
-                    />
+
+                    {closureModal.transfers.length < 3 && (
+                      <button
+                        type="button"
+                        onClick={handleAddTransferRow}
+                        className="text-[11px] font-bold text-blue-400 hover:text-blue-300 flex items-center gap-1 transition px-2 py-1 rounded-lg bg-blue-500/10 border border-blue-500/20 hover:bg-blue-500/20"
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>Agregar Transferencia</span>
+                      </button>
+                    )}
                   </div>
 
-                  <div className="space-y-1">
-                    <label className="text-[11px] font-semibold text-neutral-400 flex items-center gap-1">
-                      <Smartphone className="w-3.5 h-3.5 text-blue-400" />
-                      Transferencia (COP)
-                    </label>
-                    <input
-                      type="number"
-                      inputMode="numeric"
-                      pattern="[0-9]*"
-                      min={0}
-                      value={closureModal.transferAmount || ''}
-                      onChange={(e) => {
-                        const val = Math.max(0, Number(e.target.value) || 0);
-                        setClosureModal((prev) => ({
-                          ...prev,
-                          transferAmount: val,
-                          error: null,
-                        }));
-                      }}
-                      className="w-full px-3 py-2 bg-neutral-900 border border-neutral-700 rounded-xl text-xs text-white focus:outline-none focus:border-blue-500 font-mono"
-                    />
+                  {/* Filas dinámicas */}
+                  <div className="space-y-2">
+                    {closureModal.transfers.map((item, idx) => {
+                      const total = Number(closureModal.appointment?.price || 0);
+                      const currentCash = closureModal.paymentMethod === 'mixto' ? Number(closureModal.cashAmount) || 0 : 0;
+                      const otherTransfers = closureModal.transfers
+                        .filter((t) => t.id !== item.id)
+                        .reduce((acc, t) => acc + (Number(t.amount) || 0), 0);
+                      const neededForThis = Math.max(0, total - (currentCash + otherTransfers));
+
+                      return (
+                        <div
+                          key={item.id}
+                          className="p-2.5 rounded-xl bg-neutral-900 border border-neutral-800 space-y-1.5"
+                        >
+                          <div className="flex items-center gap-2">
+                            {/* Selector de Banco Dinámico */}
+                            <div className="w-36 shrink-0">
+                              <select
+                                value={item.bank}
+                                onChange={(e) =>
+                                  handleUpdateTransferRow(item.id, { bank: e.target.value as BankEntity })
+                                }
+                                className="w-full bg-neutral-950 border border-neutral-700 rounded-xl px-2.5 py-2 text-xs text-white focus:outline-none focus:border-blue-500 font-semibold cursor-pointer"
+                              >
+                                {availableBanks.map((b) => (
+                                  <option key={b.id} value={b.id} className="bg-neutral-900 text-white">
+                                    {b.label}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+
+                            {/* Monto de la cuenta */}
+                            <div className="relative flex-1">
+                              <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-neutral-500 text-xs font-mono">$</span>
+                              <input
+                                type="number"
+                                inputMode="numeric"
+                                pattern="[0-9]*"
+                                min={0}
+                                value={item.amount || ''}
+                                placeholder="0"
+                                onChange={(e) => {
+                                  const val = Math.max(0, Number(e.target.value) || 0);
+                                  handleUpdateTransferRow(item.id, { amount: val });
+                                }}
+                                className="w-full pl-6 pr-2 py-2 bg-neutral-950 border border-neutral-700 rounded-xl text-xs text-white focus:outline-none focus:border-blue-500 font-mono"
+                              />
+                            </div>
+
+                            {/* Botón Eliminar Fila (si hay más de 1 fila) */}
+                            {closureModal.transfers.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveTransferRow(item.id)}
+                                title="Quitar cuenta"
+                                className="p-2 text-neutral-400 hover:text-rose-400 hover:bg-rose-500/10 rounded-xl transition shrink-0"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )}
+                          </div>
+
+                          {/* Atajo: Autocompletar faltante */}
+                          {neededForThis > 0 && item.amount !== neededForThis && (
+                            <div className="flex justify-end pt-0.5">
+                              <button
+                                type="button"
+                                onClick={() => handleFillTransferRemaining(item.id)}
+                                className="text-[10px] text-blue-400 hover:text-blue-300 hover:underline font-medium flex items-center gap-1"
+                              >
+                                <Sparkles className="w-2.5 h-2.5" />
+                                <span>Llenar saldo restante ({formatCOP(neededForThis)})</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
 
-                {/* Validation calculation badge */}
+                {/* Badge de Balance y Validación en Tiempo Real */}
                 {(() => {
                   const total = Number(closureModal.appointment.price || 0);
-                  const currentSum = closureModal.cashAmount + closureModal.transferAmount;
+                  const cash = closureModal.paymentMethod === 'transferencia' ? 0 : Number(closureModal.cashAmount) || 0;
+                  const sumTransfers = closureModal.transfers.reduce((acc, t) => acc + (Number(t.amount) || 0), 0);
+                  const currentSum = cash + sumTransfers;
                   const diff = total - currentSum;
                   const isExact = diff === 0;
 
                   return (
                     <div
-                      className={`p-2 rounded-xl border text-xs flex items-center justify-between ${
+                      className={`p-2.5 rounded-xl border text-xs space-y-1.5 transition-all ${
                         isExact
                           ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
                           : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
                       }`}
                     >
-                      <span className="font-mono">Suma: {formatCOP(currentSum)}</span>
-                      <span className="font-semibold text-[11px]">
-                        {isExact ? (
-                          '✓ Total exacto'
-                        ) : diff > 0 ? (
-                          `Faltan ${formatCOP(diff)}`
+                      <div className="flex items-center justify-between text-[11px] font-mono text-neutral-300">
+                        {closureModal.paymentMethod === 'mixto' ? (
+                          <span className="truncate pr-1">
+                            Efectivo: <b className="text-white">{formatCOP(cash)}</b> + Transf ({closureModal.transfers.length}):{' '}
+                            <b className="text-white">{formatCOP(sumTransfers)}</b>
+                          </span>
                         ) : (
-                          `Excede por ${formatCOP(Math.abs(diff))}`
+                          <span>
+                            Transferencias ({closureModal.transfers.length} cuenta{closureModal.transfers.length > 1 ? 's' : ''}):{' '}
+                            <b className="text-white">{formatCOP(sumTransfers)}</b>
+                          </span>
                         )}
-                      </span>
+                        <span className="font-bold text-white shrink-0">Total: {formatCOP(currentSum)}</span>
+                      </div>
+
+                      <div className="flex items-center justify-between pt-1 border-t border-neutral-800/60 font-semibold text-xs">
+                        <span className="flex items-center gap-1">
+                          {isExact ? (
+                            <>
+                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                              <span>Cuadre exacto</span>
+                            </>
+                          ) : (
+                            <>
+                              <AlertTriangle className="w-3.5 h-3.5 text-rose-400" />
+                              <span>Descuadre en cobro</span>
+                            </>
+                          )}
+                        </span>
+                        <span className="font-mono">
+                          {isExact ? (
+                            '✓ Total exacto'
+                          ) : diff > 0 ? (
+                            `Faltan ${formatCOP(diff)}`
+                          ) : (
+                            `Excede por ${formatCOP(Math.abs(diff))}`
+                          )}
+                        </span>
+                      </div>
                     </div>
                   );
                 })()}
@@ -2381,29 +2988,38 @@ export default function BarberDashboardPage() {
                 Volver
               </button>
 
-              <button
-                type="button"
-                disabled={
+              {(() => {
+                const total = Number(closureModal.appointment.price || 0);
+                const cash = closureModal.paymentMethod === 'transferencia' ? 0 : Number(closureModal.cashAmount) || 0;
+                const sumTransfers = closureModal.paymentMethod === 'efectivo'
+                  ? 0
+                  : closureModal.transfers.reduce((acc, t) => acc + (Number(t.amount) || 0), 0);
+                const isExact = (cash + sumTransfers) === total;
+                const isDisabled =
                   Boolean(actionLoadingId) ||
-                  (closureModal.paymentMethod === 'mixto' &&
-                    closureModal.cashAmount + closureModal.transferAmount !==
-                      Number(closureModal.appointment.price || 0))
-                }
-                onClick={handleConfirmServiceClosure}
-                className="py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition shadow-lg shadow-emerald-600/20 disabled:opacity-40 disabled:pointer-events-none"
-              >
-                {actionLoadingId ? (
-                  <>
-                    <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                    <span>Guardando...</span>
-                  </>
-                ) : (
-                  <>
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    <span>Confirmar Cobro</span>
-                  </>
-                )}
-              </button>
+                  (closureModal.paymentMethod !== 'efectivo' && !isExact);
+
+                return (
+                  <button
+                    type="button"
+                    disabled={isDisabled}
+                    onClick={handleConfirmServiceClosure}
+                    className="py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition shadow-lg shadow-emerald-600/20 disabled:opacity-40 disabled:pointer-events-none"
+                  >
+                    {actionLoadingId ? (
+                      <>
+                        <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                        <span>Guardando...</span>
+                      </>
+                    ) : (
+                      <>
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>Confirmar Cobro</span>
+                      </>
+                    )}
+                  </button>
+                );
+              })()}
             </div>
           </div>
         </div>
@@ -3001,5 +3617,19 @@ export default function BarberDashboardPage() {
         </div>
       )}
     </div>
+  );
+}
+
+export default function BarberDashboardPage() {
+  return (
+    <React.Suspense
+      fallback={
+        <div className="min-h-screen bg-[#0A0A0B] flex items-center justify-center">
+          <div className="w-8 h-8 border-2 border-amber-500/20 border-t-amber-500 rounded-full animate-spin" />
+        </div>
+      }
+    >
+      <BarberDashboardContent />
+    </React.Suspense>
   );
 }

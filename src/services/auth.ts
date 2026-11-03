@@ -116,6 +116,7 @@ export async function authenticateAdmin(
 
 /**
  * Client-side login that calls the auth API to set the HTTP-only session cookie
+ * and syncs session with Supabase Auth when available.
  */
 export async function loginAdmin(identifier: string, password: string): Promise<AuthResult> {
   try {
@@ -125,7 +126,22 @@ export async function loginAdmin(identifier: string, password: string): Promise<
       body: JSON.stringify({ identifier, password }),
     });
 
-    const data = await res.json();
+    const data: AuthResult = await res.json();
+
+    if (data.success && data.admin) {
+      // Also establish Supabase Auth session if user exists in Supabase Auth
+      if (data.admin.email) {
+        try {
+          await supabase.auth.signInWithPassword({
+            email: data.admin.email,
+            password: password,
+          });
+        } catch {
+          // Ignore if Supabase Auth credentials don't match custom admin table
+        }
+      }
+    }
+
     return data;
   } catch (err: any) {
     console.error('[loginAdmin] Network error:', err);
@@ -134,14 +150,72 @@ export async function loginAdmin(identifier: string, password: string): Promise<
 }
 
 /**
- * Client-side logout that calls the auth API to clear session cookie
+ * Client-side logout that calls the auth API to clear session cookie,
+ * signs out of Supabase Auth, and purges all client session caches.
  */
 export async function logoutAdmin(): Promise<boolean> {
   try {
+    // 1. Sign out of Supabase Auth
+    try {
+      await supabase.auth.signOut();
+    } catch (e) {
+      console.warn('[logoutAdmin] Supabase signOut error:', e);
+    }
+
+    // 2. Clear server cookie
     const res = await fetch('/api/auth/logout', { method: 'POST' });
+
+    // 3. Clear client caches
+    if (typeof window !== 'undefined') {
+      localStorage.removeItem('barber_session');
+      sessionStorage.removeItem('barber_session');
+      try {
+        for (let i = localStorage.length - 1; i >= 0; i--) {
+          const key = localStorage.key(i);
+          if (key && (key.startsWith('sb-') || key.includes('supabase.auth'))) {
+            localStorage.removeItem(key);
+          }
+        }
+      } catch {
+        // Ignore cache cleanup errors
+      }
+    }
+
     return res.ok;
   } catch (err) {
     console.error('[logoutAdmin] Error:', err);
+    return false;
+  }
+}
+
+/**
+ * Validates whether the admin is authenticated.
+ * Checks both Supabase Auth session (supabase.auth.getSession()) and
+ * the server-validated HTTP-only session cookie.
+ */
+export async function checkAdminSession(): Promise<boolean> {
+  try {
+    // 1. Check Supabase Auth session first
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
+    if (session && session.user) {
+      return true;
+    }
+
+    // 2. Check HTTP-only cookie via /api/auth/me
+    const res = await fetch('/api/auth/me', {
+      headers: { 'Cache-Control': 'no-cache' },
+    });
+
+    if (res.ok) {
+      const data = await res.json();
+      return Boolean(data.authenticated);
+    }
+
+    return false;
+  } catch (err) {
+    console.warn('[checkAdminSession] Exception verifying session:', err);
     return false;
   }
 }

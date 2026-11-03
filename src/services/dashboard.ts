@@ -1,5 +1,5 @@
 import { supabase } from '@/lib/supabase/client';
-import { AppointmentStatus, AppointmentWithDetails, Client, PaymentMethod } from '@/types/database';
+import { AppointmentStatus, AppointmentWithDetails, Client, PaymentMethod, TransferItem } from '@/types/database';
 
 export interface DayStats {
   total: number;
@@ -34,6 +34,7 @@ export interface CompleteAppointmentPayment {
   payment_method: PaymentMethod;
   cash_amount: number;
   transfer_amount: number;
+  transfer_breakdown?: TransferItem[];
 }
 
 /**
@@ -108,12 +109,32 @@ export async function completeAppointment(
       updatePayload.payment_method = paymentDetails.payment_method;
       updatePayload.cash_amount = paymentDetails.cash_amount;
       updatePayload.transfer_amount = paymentDetails.transfer_amount;
+      if (paymentDetails.transfer_breakdown !== undefined) {
+        updatePayload.transfer_breakdown = paymentDetails.transfer_breakdown;
+      }
     }
 
     // 1. Mark appointment completed with payment info
-    const { error: appErr } = await (supabase.from('appointments') as any)
+    let { error: appErr } = await (supabase.from('appointments') as any)
       .update(updatePayload)
       .eq('id', appointmentId);
+
+    // Fallback if 'transfer_breakdown' or other optional payment columns do not exist yet in schema cache
+    if (appErr && appErr.message && (appErr.message.includes('transfer_breakdown') || appErr.message.includes('column') || appErr.message.includes('schema cache'))) {
+      delete updatePayload.transfer_breakdown;
+      const retry = await (supabase.from('appointments') as any)
+        .update(updatePayload)
+        .eq('id', appointmentId);
+      appErr = retry.error;
+
+      // Ultimate fallback: mark status completed if custom schema fields are missing
+      if (appErr && appErr.message && (appErr.message.includes('column') || appErr.message.includes('schema cache'))) {
+        const minimalRetry = await (supabase.from('appointments') as any)
+          .update({ status: 'completada' })
+          .eq('id', appointmentId);
+        appErr = minimalRetry.error;
+      }
+    }
 
     if (appErr) throw appErr;
 
@@ -425,5 +446,41 @@ export async function getMonthFinancialReport(yearMonth: string): Promise<Financ
       lostHours: 0,
       serviceRanking: [],
     };
+  }
+}
+
+/**
+ * Fetches all appointments for a full month (yearMonth: "YYYY-MM")
+ * with client and service details, ordered by date and start_time.
+ */
+export async function getMonthAppointments(yearMonth: string): Promise<AppointmentWithDetails[]> {
+  try {
+    const [yearStr, monthStr] = yearMonth.split('-');
+    const year = parseInt(yearStr, 10);
+    const month = parseInt(monthStr, 10);
+    const lastDayNumber = new Date(year, month, 0).getDate();
+    const startDate = `${yearMonth}-01`;
+    const endDate = `${yearMonth}-${String(lastDayNumber).padStart(2, '0')}`;
+
+    const { data, error } = await (supabase.from('appointments') as any)
+      .select(`
+        *,
+        client:client_id (*),
+        service:service_id (*)
+      `)
+      .gte('appointment_date', startDate)
+      .lte('appointment_date', endDate)
+      .order('appointment_date', { ascending: true })
+      .order('start_time', { ascending: true });
+
+    if (error) {
+      console.error('[getMonthAppointments] Error:', error.message);
+      return [];
+    }
+
+    return (data as unknown as AppointmentWithDetails[]) || [];
+  } catch (err) {
+    console.error('[getMonthAppointments] Exception:', err);
+    return [];
   }
 }

@@ -4,10 +4,34 @@ import type { NextRequest } from 'next/server';
 export function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
   const sessionCookie = request.cookies.get('barber_session')?.value;
-  const isAuthenticated = Boolean(sessionCookie && sessionCookie.length > 10);
+
+  // Validate session token structure
+  let isAuthenticated = false;
+  if (sessionCookie && sessionCookie.length > 20) {
+    try {
+      const jsonStr = Buffer.from(sessionCookie, 'base64').toString('utf-8');
+      const session = JSON.parse(jsonStr);
+      if (session && session.id && (session.role === 'admin' || session.username)) {
+        isAuthenticated = true;
+      }
+    } catch {
+      isAuthenticated = false;
+    }
+  }
+
+  // Also verify if a Supabase Auth session cookie exists
+  if (!isAuthenticated) {
+    const allCookies = request.cookies.getAll();
+    const hasSbAuthCookie = allCookies.some(
+      (c) => c.name.startsWith('sb-') && c.name.endsWith('-auth-token') && c.value.length > 20
+    );
+    if (hasSbAuthCookie) {
+      isAuthenticated = true;
+    }
+  }
 
   // Protected routes: /dashboard and its sub-paths
-  if (pathname.startsWith('/dashboard')) {
+  if (pathname === '/dashboard' || pathname.startsWith('/dashboard/')) {
     if (!isAuthenticated) {
       const loginUrl = new URL('/login', request.url);
       loginUrl.searchParams.set('redirect', pathname);
@@ -26,6 +50,6 @@ export function middleware(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ['/dashboard/:path*', '/login'],
+  matcher: ['/dashboard', '/dashboard/:path*', '/login'],
 };
 

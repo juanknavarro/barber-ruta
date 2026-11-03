@@ -10,6 +10,21 @@ export type AppointmentStatus =
 
 export type PaymentMethod = 'efectivo' | 'transferencia' | 'mixto';
 
+export type BankEntity = 'nequi' | 'bancolombia' | 'daviplata' | 'bbva' | 'movii' | 'otro' | (string & {});
+
+export interface CustomBankConfig {
+  id: string;
+  label: string;
+  active: boolean;
+}
+
+export interface TransferItem {
+  id: string;
+  bank: BankEntity;
+  amount: number;
+  reference?: string;
+}
+
 export interface BarberConfig {
   id: string;
   business_name: string;
@@ -21,6 +36,7 @@ export interface BarberConfig {
   work_start_time: string; // e.g., "08:00:00"
   work_end_time: string;   // e.g., "19:00:00"
   buffer_minutes: number;
+  custom_banks?: CustomBankConfig[] | null;
   created_at: string;
   updated_at: string;
 }
@@ -79,6 +95,7 @@ export interface Appointment {
   payment_method?: PaymentMethod | null;
   cash_amount?: number | null;
   transfer_amount?: number | null;
+  transfer_breakdown?: TransferItem[] | null;
   cancellation_reason?: string | null;
   notes?: string | null;
   created_at: string;

@@ -1,5 +1,14 @@
 import { supabase } from '@/lib/supabase/client';
-import { BarberConfig, Service } from '@/types/database';
+import { BarberConfig, CustomBankConfig, Service } from '@/types/database';
+
+export const DEFAULT_CUSTOM_BANKS: CustomBankConfig[] = [
+  { id: 'nequi', label: 'Nequi', active: true },
+  { id: 'bancolombia', label: 'Bancolombia', active: true },
+  { id: 'daviplata', label: 'Daviplata', active: true },
+  { id: 'bbva', label: 'BBVA', active: true },
+  { id: 'movii', label: 'Movii', active: true },
+  { id: 'otro', label: 'Otro Banco', active: true },
+];
 
 const DEFAULT_CONFIG: BarberConfig = {
   id: 'default',
@@ -12,6 +21,7 @@ const DEFAULT_CONFIG: BarberConfig = {
   work_start_time: '08:00:00',
   work_end_time: '19:00:00',
   buffer_minutes: 15,
+  custom_banks: DEFAULT_CUSTOM_BANKS,
   created_at: '2026-10-30T00:00:00.000Z',
   updated_at: '2026-10-30T00:00:00.000Z',
 };
@@ -31,7 +41,25 @@ export async function getBarberConfig(): Promise<BarberConfig> {
       return DEFAULT_CONFIG;
     }
 
-    return data as BarberConfig;
+    const config = data as BarberConfig;
+    if (!config.custom_banks || config.custom_banks.length === 0) {
+      config.custom_banks = DEFAULT_CUSTOM_BANKS;
+    }
+
+    // Check client storage cache for resilient custom banks persistence
+    if (typeof window !== 'undefined') {
+      try {
+        const saved = localStorage.getItem('barber_custom_banks');
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            config.custom_banks = parsed;
+          }
+        }
+      } catch {}
+    }
+
+    return config;
   } catch (err) {
     console.error('[getBarberConfig] Error:', err);
     return DEFAULT_CONFIG;
@@ -39,25 +67,49 @@ export async function getBarberConfig(): Promise<BarberConfig> {
 }
 
 /**
- * Updates the barber configuration (business name, barber name, phone, base address, hours, buffer)
+ * Updates the barber configuration (business name, barber name, phone, base address, hours, buffer, custom banks)
  */
 export async function updateBarberConfig(
   configId: string,
   updates: Partial<BarberConfig>
 ): Promise<{ success: boolean; data?: BarberConfig; error?: string }> {
   try {
-    const { data, error } = await (supabase.from('barber_config') as any)
+    // Cache custom banks locally for instant resilience
+    if (typeof window !== 'undefined' && updates.custom_banks) {
+      try {
+        localStorage.setItem('barber_custom_banks', JSON.stringify(updates.custom_banks));
+      } catch {}
+    }
+
+    let { data, error } = await (supabase.from('barber_config') as any)
       .update(updates)
       .eq('id', configId)
       .select()
       .single();
+
+    if (error && error.message && (error.message.includes('custom_banks') || error.message.includes('schema cache') || error.message.includes('column'))) {
+      const retryUpdates = { ...updates };
+      delete (retryUpdates as any).custom_banks;
+      const retry = await (supabase.from('barber_config') as any)
+        .update(retryUpdates)
+        .eq('id', configId)
+        .select()
+        .single();
+      data = retry.data;
+      error = retry.error;
+    }
 
     if (error) {
       console.error('[updateBarberConfig] Error:', error);
       return { success: false, error: error.message };
     }
 
-    return { success: true, data: data as BarberConfig };
+    const config = data as BarberConfig;
+    if (!config.custom_banks || config.custom_banks.length === 0) {
+      config.custom_banks = updates.custom_banks || DEFAULT_CUSTOM_BANKS;
+    }
+
+    return { success: true, data: config };
   } catch (err: any) {
     console.error('[updateBarberConfig] Exception:', err);
     return { success: false, error: err.message || 'Error al guardar la configuración.' };

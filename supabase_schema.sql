@@ -40,6 +40,14 @@ CREATE TABLE IF NOT EXISTS barber_config (
     work_start_time TIME WITHOUT TIME ZONE NOT NULL DEFAULT '08:00:00',
     work_end_time TIME WITHOUT TIME ZONE NOT NULL DEFAULT '19:00:00',
     buffer_minutes INTEGER NOT NULL DEFAULT 15,
+    custom_banks JSONB DEFAULT '[
+      {"id": "nequi", "label": "Nequi", "active": true},
+      {"id": "bancolombia", "label": "Bancolombia", "active": true},
+      {"id": "daviplata", "label": "Daviplata", "active": true},
+      {"id": "bbva", "label": "BBVA", "active": true},
+      {"id": "movii", "label": "Movii", "active": true},
+      {"id": "otro", "label": "Otro Banco", "active": true}
+    ]'::jsonb,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -100,6 +108,7 @@ CREATE TABLE IF NOT EXISTS appointments (
     payment_method VARCHAR(30) CHECK (payment_method IN ('efectivo', 'transferencia', 'mixto')),
     cash_amount NUMERIC(12, 2) DEFAULT 0 CHECK (cash_amount >= 0),
     transfer_amount NUMERIC(12, 2) DEFAULT 0 CHECK (transfer_amount >= 0),
+    transfer_breakdown JSONB DEFAULT '[]'::jsonb,
     cancellation_reason TEXT,
     notes TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -110,7 +119,20 @@ CREATE TABLE IF NOT EXISTS appointments (
 ALTER TABLE appointments ADD COLUMN IF NOT EXISTS payment_method VARCHAR(30) CHECK (payment_method IN ('efectivo', 'transferencia', 'mixto'));
 ALTER TABLE appointments ADD COLUMN IF NOT EXISTS cash_amount NUMERIC(12, 2) DEFAULT 0 CHECK (cash_amount >= 0);
 ALTER TABLE appointments ADD COLUMN IF NOT EXISTS transfer_amount NUMERIC(12, 2) DEFAULT 0 CHECK (transfer_amount >= 0);
+ALTER TABLE appointments ADD COLUMN IF NOT EXISTS transfer_breakdown JSONB DEFAULT '[]'::jsonb;
 ALTER TABLE appointments ADD COLUMN IF NOT EXISTS cancellation_reason TEXT;
+
+ALTER TABLE barber_config ADD COLUMN IF NOT EXISTS custom_banks JSONB DEFAULT '[
+  {"id": "nequi", "label": "Nequi", "active": true},
+  {"id": "bancolombia", "label": "Bancolombia", "active": true},
+  {"id": "daviplata", "label": "Daviplata", "active": true},
+  {"id": "bbva", "label": "BBVA", "active": true},
+  {"id": "movii", "label": "Movii", "active": true},
+  {"id": "otro", "label": "Otro Banco", "active": true}
+]'::jsonb;
+
+-- Recargar caché de PostgREST para reflejar nuevas columnas
+NOTIFY pgrst, 'reload schema';
 
 -- Índices estratégicos para performance en consultas de agenda y tracking
 CREATE INDEX IF NOT EXISTS idx_appointments_tracking_token ON appointments (tracking_token);
