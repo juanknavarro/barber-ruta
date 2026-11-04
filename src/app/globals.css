@@ -1,8 +1,8 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --background: #0a0a0a;
+  --foreground: #ededed;
 }
 
 @theme inline {
@@ -12,15 +12,252 @@
   --font-mono: var(--font-geist-mono);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
-}
-
 body {
   background: var(--background);
   color: var(--foreground);
   font-family: Arial, Helvetica, sans-serif;
+}
+
+/* ========================================================================== */
+/* MODO CLARO (HIGH-CONTRAST LIGHT THEME FOR SUNLIGHT OPERATION IN MONTERÍA)  */
+/* ========================================================================== */
+
+html[data-theme="light"],
+html[data-theme="light"] body,
+html[data-theme="light"] .min-h-full,
+html[data-theme="light"] .min-h-screen,
+.theme-light,
+.theme-light body,
+.theme-light .min-h-full,
+.theme-light .min-h-screen {
+  background-color: #f8fafc !important; /* slate-50 */
+  color: #0f172a !important; /* slate-900 */
+}
+
+/* Contenedores y Tarjetas principales */
+html[data-theme="light"] .bg-neutral-900,
+html[data-theme="light"] .bg-neutral-900\/90,
+html[data-theme="light"] .bg-neutral-900\/80,
+.theme-light .bg-neutral-900,
+.theme-light .bg-neutral-900\/90,
+.theme-light .bg-neutral-900\/80 {
+  background-color: #ffffff !important;
+  box-shadow: 0 1px 3px 0 rgb(0 0 0 / 0.05), 0 1px 2px -1px rgb(0 0 0 / 0.05);
+}
+
+/* Encabezados y barras de navegación translúcidas */
+html[data-theme="light"] .bg-neutral-900\/60,
+html[data-theme="light"] .bg-neutral-900\/40,
+.theme-light .bg-neutral-900\/60,
+.theme-light .bg-neutral-900\/40 {
+  background-color: rgba(255, 255, 255, 0.9) !important;
+  backdrop-filter: blur(12px);
+}
+
+/* Fondos secundarios, timelines y elementos anidados */
+html[data-theme="light"] .bg-neutral-950,
+html[data-theme="light"] .bg-neutral-950\/90,
+html[data-theme="light"] .bg-neutral-950\/80,
+html[data-theme="light"] .bg-neutral-950\/60,
+.theme-light .bg-neutral-950,
+.theme-light .bg-neutral-950\/90,
+.theme-light .bg-neutral-950\/80,
+.theme-light .bg-neutral-950\/60 {
+  background-color: #f1f5f9 !important; /* slate-100 */
+}
+
+/* Botones y chips secundarios */
+html[data-theme="light"] .bg-neutral-800,
+html[data-theme="light"] .bg-neutral-800\/80,
+.theme-light .bg-neutral-800,
+.theme-light .bg-neutral-800\/80 {
+  background-color: #e2e8f0 !important; /* slate-200 */
+}
+
+html[data-theme="light"] .hover\:bg-neutral-800:hover,
+html[data-theme="light"] .hover\:bg-neutral-700:hover,
+.theme-light .hover\:bg-neutral-800:hover,
+.theme-light .hover\:bg-neutral-700:hover {
+  background-color: #cbd5e1 !important; /* slate-300 */
+}
+
+/* Bordes en Modo Claro */
+html[data-theme="light"] .border-neutral-800,
+html[data-theme="light"] .border-neutral-800\/90,
+html[data-theme="light"] .border-neutral-800\/80,
+html[data-theme="light"] .border-neutral-800\/60,
+html[data-theme="light"] .border-neutral-800\/50,
+.theme-light .border-neutral-800,
+.theme-light .border-neutral-800\/90,
+.theme-light .border-neutral-800\/80,
+.theme-light .border-neutral-800\/60,
+.theme-light .border-neutral-800\/50 {
+  border-color: #e2e8f0 !important; /* slate-200 */
+}
+
+html[data-theme="light"] .border-neutral-700,
+html[data-theme="light"] .border-neutral-700\/80,
+.theme-light .border-neutral-700,
+.theme-light .border-neutral-700\/80 {
+  border-color: #cbd5e1 !important; /* slate-300 */
+}
+
+/* Textos de Alto Contraste en Modo Claro */
+html[data-theme="light"] .text-white,
+html[data-theme="light"] .text-neutral-100,
+.theme-light .text-white,
+.theme-light .text-neutral-100 {
+  color: #0f172a !important; /* slate-900 */
+}
+
+html[data-theme="light"] .text-neutral-200,
+.theme-light .text-neutral-200 {
+  color: #1e293b !important; /* slate-800 */
+}
+
+html[data-theme="light"] .text-neutral-300,
+.theme-light .text-neutral-300 {
+  color: #334155 !important; /* slate-700 */
+}
+
+html[data-theme="light"] .text-neutral-400,
+html[data-theme="light"] .text-neutral-500,
+.theme-light .text-neutral-400,
+.theme-light .text-neutral-500 {
+  color: #64748b !important; /* slate-500 */
+}
+
+/* Colores de Acento Legibles bajo el Sol */
+html[data-theme="light"] .text-amber-400,
+html[data-theme="light"] .text-amber-300,
+.theme-light .text-amber-400,
+.theme-light .text-amber-300 {
+  color: #b45309 !important; /* amber-700 */
+}
+
+html[data-theme="light"] .text-emerald-400,
+.theme-light .text-emerald-400 {
+  color: #047857 !important; /* emerald-700 */
+}
+
+html[data-theme="light"] .text-blue-400,
+html[data-theme="light"] .text-blue-300,
+.theme-light .text-blue-400,
+.theme-light .text-blue-300 {
+  color: #1d4ed8 !important; /* blue-700 */
+}
+
+html[data-theme="light"] .text-purple-400,
+.theme-light .text-purple-400 {
+  color: #6d28d9 !important; /* purple-700 */
+}
+
+html[data-theme="light"] .text-rose-400,
+html[data-theme="light"] .text-rose-300,
+.theme-light .text-rose-400,
+.theme-light .text-rose-300 {
+  color: #be123c !important; /* rose-700 */
+}
+
+/* Fondos y bordes de insignias / badges en Modo Claro */
+html[data-theme="light"] .bg-amber-500\/10,
+.theme-light .bg-amber-500\/10 {
+  background-color: #fef3c7 !important; /* amber-100 */
+}
+html[data-theme="light"] .border-amber-500\/20,
+html[data-theme="light"] .border-amber-500\/30,
+.theme-light .border-amber-500\/20,
+.theme-light .border-amber-500\/30 {
+  border-color: #fcd34d !important; /* amber-300 */
+}
+
+html[data-theme="light"] .bg-emerald-500\/10,
+.theme-light .bg-emerald-500\/10 {
+  background-color: #d1fae5 !important; /* emerald-100 */
+}
+html[data-theme="light"] .border-emerald-500\/20,
+html[data-theme="light"] .border-emerald-500\/30,
+.theme-light .border-emerald-500\/20,
+.theme-light .border-emerald-500\/30 {
+  border-color: #6ee7b7 !important; /* emerald-300 */
+}
+
+html[data-theme="light"] .bg-blue-500\/10,
+.theme-light .bg-blue-500\/10 {
+  background-color: #dbeafe !important; /* blue-100 */
+}
+html[data-theme="light"] .border-blue-500\/20,
+html[data-theme="light"] .border-blue-500\/30,
+.theme-light .border-blue-500\/20,
+.theme-light .border-blue-500\/30 {
+  border-color: #93c5fd !important; /* blue-300 */
+}
+
+html[data-theme="light"] .bg-rose-500\/10,
+.theme-light .bg-rose-500\/10 {
+  background-color: #ffe4e6 !important; /* rose-100 */
+}
+html[data-theme="light"] .border-rose-500\/20,
+html[data-theme="light"] .border-rose-500\/30,
+.theme-light .border-rose-500\/20,
+.theme-light .border-rose-500\/30 {
+  border-color: #fda4af !important; /* rose-300 */
+}
+
+html[data-theme="light"] .bg-purple-500\/10,
+.theme-light .bg-purple-500\/10 {
+  background-color: #f3e8ff !important; /* purple-100 */
+}
+html[data-theme="light"] .border-purple-500\/20,
+html[data-theme="light"] .border-purple-500\/30,
+.theme-light .border-purple-500\/20,
+.theme-light .border-purple-500\/30 {
+  border-color: #d8b4fe !important; /* purple-300 */
+}
+
+/* Inputs, Selects y Formularios */
+html[data-theme="light"] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+html[data-theme="light"] select,
+html[data-theme="light"] textarea,
+.theme-light input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+.theme-light select,
+.theme-light textarea {
+  background-color: #ffffff !important;
+  color: #0f172a !important;
+  border-color: #cbd5e1 !important;
+}
+
+html[data-theme="light"] input::placeholder,
+html[data-theme="light"] textarea::placeholder,
+.theme-light input::placeholder,
+.theme-light textarea::placeholder {
+  color: #94a3b8 !important;
+}
+
+/* Modales */
+html[data-theme="light"] .fixed.inset-0.bg-black\/80,
+.theme-light .fixed.inset-0.bg-black\/80 {
+  background-color: rgba(15, 23, 42, 0.65) !important;
+}
+
+/* Notificaciones Toast Flotantes en Modo Claro */
+html[data-theme="light"] .bg-rose-950\/95,
+.theme-light .bg-rose-950\/95 {
+  background-color: rgba(255, 255, 255, 0.98) !important;
+  border-color: #fca5a5 !important; /* rose-300 */
+  box-shadow: 0 20px 25px -5px rgba(244, 63, 94, 0.1), 0 8px 10px -6px rgba(0, 0, 0, 0.05) !important;
+}
+
+html[data-theme="light"] .bg-blue-950\/95,
+.theme-light .bg-blue-950\/95 {
+  background-color: rgba(255, 255, 255, 0.98) !important;
+  border-color: #93c5fd !important; /* blue-300 */
+  box-shadow: 0 20px 25px -5px rgba(59, 130, 246, 0.1), 0 8px 10px -6px rgba(0, 0, 0, 0.05) !important;
+}
+
+html[data-theme="light"] .bg-neutral-900\/95,
+.theme-light .bg-neutral-900\/95 {
+  background-color: rgba(255, 255, 255, 0.98) !important;
+  border-color: #86efac !important; /* emerald-300 */
+  box-shadow: 0 20px 25px -5px rgba(16, 185, 129, 0.1), 0 8px 10px -6px rgba(0, 0, 0, 0.05) !important;
 }

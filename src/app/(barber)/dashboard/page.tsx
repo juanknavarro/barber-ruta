@@ -45,6 +45,8 @@ import {
   Send,
   CreditCard,
   Receipt,
+  Sun,
+  Moon,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase/client';
 import {
@@ -369,6 +371,44 @@ function BarberDashboardContent() {
   const [editingBank, setEditingBank] = useState<{ id: string; label: string } | null>(null);
   const [isSavingBanks, setIsSavingBanks] = useState(false);
   const [banksSuccessMsg, setBanksSuccessMsg] = useState<string | null>(null);
+
+  // Tema Visual: Modo Oscuro (predeterminado) vs. Modo Claro (luz solar en calle)
+  const [theme, setTheme] = useState<'dark' | 'light'>('dark');
+
+  useEffect(() => {
+    try {
+      const saved = (localStorage.getItem('barber_theme') as 'dark' | 'light') || 'dark';
+      setTheme(saved);
+      document.documentElement.setAttribute('data-theme', saved);
+      if (saved === 'light') {
+        document.documentElement.classList.add('theme-light');
+      } else {
+        document.documentElement.classList.remove('theme-light');
+      }
+    } catch {
+      // Ignorar si localStorage no está disponible
+    }
+  }, []);
+
+  const handleToggleTheme = (newTheme?: 'dark' | 'light') => {
+    const target = newTheme || (theme === 'dark' ? 'light' : 'dark');
+    setTheme(target);
+    try {
+      localStorage.setItem('barber_theme', target);
+    } catch {}
+    document.documentElement.setAttribute('data-theme', target);
+    if (target === 'light') {
+      document.documentElement.classList.add('theme-light');
+    } else {
+      document.documentElement.classList.remove('theme-light');
+    }
+    showToast(
+      target === 'light' ? 'Modo Claro Activado' : 'Modo Oscuro Activado',
+      target === 'light'
+        ? 'Optimizado para visibilidad bajo la luz del sol en calle.'
+        : 'Modo oscuro de alto contraste activado.'
+    );
+  };
 
   // Dynamic active banks for payment closure modal
   const availableBanks = useMemo<{ id: string; label: string }[]>(() => {
@@ -1787,6 +1827,17 @@ function BarberDashboardContent() {
           </div>
 
           <div className="flex items-center gap-2">
+            {/* Quick Theme Toggle (Sun / Moon) */}
+            <button
+              type="button"
+              onClick={() => handleToggleTheme()}
+              className="p-2 rounded-xl bg-neutral-950/80 hover:bg-neutral-800 border border-neutral-800 text-amber-400 hover:text-amber-300 transition active:scale-95 cursor-pointer shadow-sm flex items-center justify-center shrink-0"
+              title={theme === 'dark' ? 'Cambiar a Modo Claro (Luz Solar en Calle)' : 'Cambiar a Modo Oscuro'}
+              aria-label="Alternar tema visual"
+            >
+              {theme === 'dark' ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-amber-500" />}
+            </button>
+
             <button
               type="button"
               onClick={() => setIsWalkInModalOpen(true)}
@@ -2521,6 +2572,81 @@ function BarberDashboardContent() {
                     Personaliza los datos de tu negocio, horarios de atención y el catálogo de cortes y tarifas.
                   </p>
                 </div>
+              </div>
+            </div>
+
+            {/* SECCIÓN 0: TEMA VISUAL (MODO OSCURO / MODO CLARO PARA LUZ SOLAR) */}
+            <div className="bg-neutral-900/90 border border-neutral-800 rounded-3xl p-5 sm:p-6 space-y-4 shadow-xl">
+              <div className="flex items-center justify-between border-b border-neutral-800/80 pb-3">
+                <div className="flex items-center gap-2">
+                  {theme === 'dark' ? (
+                    <Moon className="w-4 h-4 text-amber-400" />
+                  ) : (
+                    <Sun className="w-4 h-4 text-amber-500" />
+                  )}
+                  <h3 className="text-sm font-bold text-white">Tema Visual de la Aplicación</h3>
+                </div>
+                <span className="text-[11px] font-semibold text-neutral-400">
+                  {theme === 'dark' ? '🌙 Modo Oscuro Activo' : '☀️ Modo Claro Activo'}
+                </span>
+              </div>
+
+              <p className="text-xs text-neutral-400">
+                Selecciona la apariencia adecuada según tu entorno de trabajo. El modo claro está optimizado para ver la pantalla sin reflejos bajo el sol en las calles de Montería.
+              </p>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                {/* Opción 1: Modo Oscuro */}
+                <button
+                  type="button"
+                  onClick={() => handleToggleTheme('dark')}
+                  className={`p-4 rounded-2xl border text-left transition flex items-start gap-3 cursor-pointer ${
+                    theme === 'dark'
+                      ? 'bg-neutral-950 border-amber-500 shadow-lg shadow-amber-500/10 ring-1 ring-amber-500'
+                      : 'bg-neutral-950/60 border-neutral-800 hover:border-neutral-700 opacity-70'
+                  }`}
+                >
+                  <div className="w-10 h-10 rounded-xl bg-neutral-900 border border-neutral-800 flex items-center justify-center shrink-0 text-amber-400">
+                    <Moon className="w-5 h-5" />
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-white block">Modo Oscuro (Predeterminado)</span>
+                      {theme === 'dark' && (
+                        <span className="w-2 h-2 rounded-full bg-amber-400"></span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-neutral-400 mt-1 leading-relaxed">
+                      Fondo negro carbón. Ideal para interiores, baja fatiga visual y ahorro de batería en moto.
+                    </p>
+                  </div>
+                </button>
+
+                {/* Opción 2: Modo Claro */}
+                <button
+                  type="button"
+                  onClick={() => handleToggleTheme('light')}
+                  className={`p-4 rounded-2xl border text-left transition flex items-start gap-3 cursor-pointer ${
+                    theme === 'light'
+                      ? 'bg-neutral-950 border-amber-500 shadow-lg shadow-amber-500/10 ring-1 ring-amber-500'
+                      : 'bg-neutral-950/60 border-neutral-800 hover:border-neutral-700 opacity-70'
+                  }`}
+                >
+                  <div className="w-10 h-10 rounded-xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center shrink-0 text-amber-500">
+                    <Sun className="w-5 h-5" />
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-white block">Modo Claro (Luz Solar en Calle)</span>
+                      {theme === 'light' && (
+                        <span className="w-2 h-2 rounded-full bg-amber-500"></span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-neutral-400 mt-1 leading-relaxed">
+                      Fondo blanco de alto contraste. Elimina reflejos molestos al trabajar al aire libre bajo el sol.
+                    </p>
+                  </div>
+                </button>
               </div>
             </div>
 
@@ -4119,19 +4245,31 @@ function BarberDashboardContent() {
 
       {/* Floating Toast Notification General */}
       {toastMessage && (
-        <div className="fixed bottom-6 right-6 z-50 animate-fadeIn pointer-events-none">
+        <div className="fixed bottom-6 right-6 z-50 animate-fadeIn pointer-events-none max-w-sm sm:max-w-md">
           <div
-            className={`border px-4 py-3 rounded-2xl shadow-2xl flex items-center gap-3 backdrop-blur-md ${
-              toastMessage.type === 'error'
-                ? 'bg-rose-950/95 border-rose-500/40 text-neutral-100'
+            className={`border px-4 py-3 rounded-2xl shadow-2xl flex items-center gap-3 backdrop-blur-md transition-all duration-200 ${
+              theme === 'light'
+                ? toastMessage.type === 'error'
+                  ? 'bg-white/95 border-rose-300 text-slate-900 shadow-rose-950/10'
+                  : toastMessage.type === 'info'
+                  ? 'bg-white/95 border-blue-300 text-slate-900 shadow-blue-950/10'
+                  : 'bg-white/95 border-emerald-300 text-slate-900 shadow-emerald-950/10'
+                : toastMessage.type === 'error'
+                ? 'bg-rose-950/95 border-rose-500/40 text-neutral-100 shadow-black/40'
                 : toastMessage.type === 'info'
-                ? 'bg-blue-950/95 border-blue-500/40 text-neutral-100'
-                : 'bg-neutral-900/95 border-emerald-500/40 text-neutral-100'
+                ? 'bg-blue-950/95 border-blue-500/40 text-neutral-100 shadow-black/40'
+                : 'bg-neutral-900/95 border-emerald-500/40 text-neutral-100 shadow-black/40'
             }`}
           >
             <div
               className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 border ${
-                toastMessage.type === 'error'
+                theme === 'light'
+                  ? toastMessage.type === 'error'
+                    ? 'bg-rose-100 border-rose-200 text-rose-600'
+                    : toastMessage.type === 'info'
+                    ? 'bg-blue-100 border-blue-200 text-blue-600'
+                    : 'bg-emerald-100 border-emerald-200 text-emerald-600'
+                  : toastMessage.type === 'error'
                   ? 'bg-rose-500/20 border-rose-500/40 text-rose-400'
                   : toastMessage.type === 'info'
                   ? 'bg-blue-500/20 border-blue-500/40 text-blue-400'
@@ -4147,8 +4285,12 @@ function BarberDashboardContent() {
               )}
             </div>
             <div>
-              <div className="text-xs font-bold text-white">{toastMessage.title}</div>
-              <div className="text-[11px] text-neutral-300">{toastMessage.message}</div>
+              <div className={`text-xs font-bold ${theme === 'light' ? 'text-slate-900' : 'text-white'}`}>
+                {toastMessage.title}
+              </div>
+              <div className={`text-[11px] ${theme === 'light' ? 'text-slate-600' : 'text-neutral-300'}`}>
+                {toastMessage.message}
+              </div>
             </div>
           </div>
         </div>
@@ -4156,14 +4298,30 @@ function BarberDashboardContent() {
 
       {/* Floating Toast Notification for Base Location */}
       {baseLocationSuccess && (
-        <div className="fixed bottom-6 right-6 z-50 animate-fadeIn pointer-events-none">
-          <div className="bg-neutral-900/95 border border-emerald-500/40 text-neutral-100 px-4 py-3 rounded-2xl shadow-2xl flex items-center gap-3 backdrop-blur-md">
-            <div className="w-8 h-8 rounded-xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-400 flex items-center justify-center shrink-0">
-              <CheckCircle2 className="w-5 h-5 text-emerald-400" />
+        <div className="fixed bottom-6 right-6 z-50 animate-fadeIn pointer-events-none max-w-sm sm:max-w-md">
+          <div
+            className={`border px-4 py-3 rounded-2xl shadow-2xl flex items-center gap-3 backdrop-blur-md transition-all duration-200 ${
+              theme === 'light'
+                ? 'bg-white/95 border-emerald-300 text-slate-900 shadow-emerald-950/10'
+                : 'bg-neutral-900/95 border-emerald-500/40 text-neutral-100 shadow-black/40'
+            }`}
+          >
+            <div
+              className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 border ${
+                theme === 'light'
+                  ? 'bg-emerald-100 border-emerald-200 text-emerald-600'
+                  : 'bg-emerald-500/20 border-emerald-500/40 text-emerald-400'
+              }`}
+            >
+              <CheckCircle2 className="w-5 h-5" />
             </div>
             <div>
-              <div className="text-xs font-bold text-white">Ubicación Base Actualizada</div>
-              <div className="text-[11px] text-neutral-400">{baseLocationSuccess}</div>
+              <div className={`text-xs font-bold ${theme === 'light' ? 'text-slate-900' : 'text-white'}`}>
+                Ubicación Base Actualizada
+              </div>
+              <div className={`text-[11px] ${theme === 'light' ? 'text-slate-600' : 'text-neutral-400'}`}>
+                {baseLocationSuccess}
+              </div>
             </div>
           </div>
         </div>
