@@ -22,6 +22,7 @@ import {
   TrendingUp,
   Search,
   ExternalLink,
+  ChevronLeft,
   ChevronRight,
   ChevronDown,
   ShieldAlert,
@@ -43,6 +44,7 @@ import {
   Ban,
   Send,
   CreditCard,
+  Receipt,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase/client';
 import {
@@ -59,6 +61,7 @@ import {
   getAppointmentsByDate,
   updateAppointmentStatus,
   completeAppointment,
+  completeStopWithFamilyAppointments,
   markNoShowAppointment,
   markWhatsAppNotified,
   getClientsWithStats,
@@ -82,6 +85,8 @@ import { logoutAdmin } from '@/services/auth';
 import { formatCOP, formatTravelTime } from '@/lib/utils';
 import DynamicLocationPicker from '@/components/maps/DynamicLocationPicker';
 import MonthlyCalendarView from '@/components/dashboard/MonthlyCalendarView';
+import WalkInModal from '@/components/dashboard/WalkInModal';
+import FamilyServiceModal from '@/components/dashboard/FamilyServiceModal';
 
 type DashboardTab = 'ruta' | 'recordatorios' | 'calendario' | 'clientes' | 'finanzas' | 'ajustes';
 
@@ -109,6 +114,132 @@ function getCurrentMonthString(): string {
   return `${y}-${m}`;
 }
 
+function formatMonthYearSpanish(yearMonth: string): string {
+  try {
+    const [y, m] = yearMonth.split('-').map(Number);
+    if (!y || !m) return yearMonth;
+    const date = new Date(y, m - 1, 1);
+    const monthName = date.toLocaleDateString('es-CO', { month: 'long' });
+    const capitalized = monthName.charAt(0).toUpperCase() + monthName.slice(1);
+    return `${capitalized} ${y}`;
+  } catch {
+    return yearMonth;
+  }
+}
+
+export interface PhysicalStop {
+  id: string;
+  primaryAppointment: AppointmentWithDetails;
+  unifiedFamilyAppointments: AppointmentWithDetails[];
+  separateFamilyAppointments: AppointmentWithDetails[];
+  totalStopPrice: number;
+  allFinished: boolean;
+  hasActiveUnified: boolean;
+}
+
+function groupAppointmentsIntoStops(allApps: AppointmentWithDetails[]): PhysicalStop[] {
+  const childMap = new Map<string, { parentId: string; isUnified: boolean }>();
+
+  // Pass 1: Identify all children and their parent IDs
+  for (const app of allApps) {
+    const notes = app.notes || '';
+    const parentIdMatch = notes.match(/\[PARENT_ID:([a-zA-Z0-9_-]+)\]/);
+    if (parentIdMatch) {
+      const parentId = parentIdMatch[1];
+      const isUnified = notes.includes('[UNIFIED_BILL]') || notes.includes('(Cuenta Unificada)');
+      childMap.set(app.id, { parentId, isUnified });
+    } else if (notes.includes('- Parada con ') || notes.includes('[Familiar:')) {
+      // Fallback for earlier records: find parent with same date, address or name match
+      const possibleParent = allApps.find(
+        (p) =>
+          p.id !== app.id &&
+          p.appointment_date === app.appointment_date &&
+          !p.notes?.includes('[Familiar:') &&
+          !childMap.has(p.id) &&
+          (notes.includes(`Parada con ${p.client.full_name}`) || p.client.address_text === app.client.address_text)
+      );
+      if (possibleParent) {
+        const isUnified = notes.includes('(Cuenta Unificada)') || notes.includes('[UNIFIED_BILL]');
+        childMap.set(app.id, { parentId: possibleParent.id, isUnified });
+      }
+    }
+  }
+
+  // Pass 2: Group children under primary appointments
+  const primaryApps = allApps.filter((a) => !childMap.has(a.id));
+  const stops: PhysicalStop[] = [];
+
+  for (const primary of primaryApps) {
+    const unifiedChildren: AppointmentWithDetails[] = [];
+    const separateChildren: AppointmentWithDetails[] = [];
+
+    for (const app of allApps) {
+      const childInfo = childMap.get(app.id);
+      if (childInfo && childInfo.parentId === primary.id) {
+        if (childInfo.isUnified) {
+          unifiedChildren.push(app);
+        } else {
+          separateChildren.push(app);
+        }
+      }
+    }
+
+    const totalStopPrice =
+      Number(primary.price || 0) +
+      unifiedChildren.reduce((sum, c) => sum + Number(c.price || 0), 0);
+
+    const isPrimaryFinished =
+      primary.status === 'completada' || primary.status === 'no_asistio' || primary.status === 'cancelada';
+    const allUnifiedFinished =
+      unifiedChildren.length === 0 ||
+      unifiedChildren.every(
+        (c) => c.status === 'completada' || c.status === 'no_asistio' || c.status === 'cancelada'
+      );
+    const allSeparateFinished =
+      separateChildren.length === 0 ||
+      separateChildren.every(
+        (c) => c.status === 'completada' || c.status === 'no_asistio' || c.status === 'cancelada'
+      );
+
+    const allFinished = isPrimaryFinished && allUnifiedFinished && allSeparateFinished;
+    const hasActiveUnified = unifiedChildren.some(
+      (c) => c.status !== 'completada' && c.status !== 'cancelada'
+    );
+
+    stops.push({
+      id: primary.id,
+      primaryAppointment: primary,
+      unifiedFamilyAppointments: unifiedChildren,
+      separateFamilyAppointments: separateChildren,
+      totalStopPrice,
+      allFinished,
+      hasActiveUnified,
+    });
+  }
+
+  // Any orphaned child appointment without matching parent is shown as its own stop
+  for (const [childId, info] of childMap.entries()) {
+    const parentExists = primaryApps.some((p) => p.id === info.parentId);
+    if (!parentExists) {
+      const orphan = allApps.find((a) => a.id === childId);
+      if (orphan) {
+        stops.push({
+          id: orphan.id,
+          primaryAppointment: orphan,
+          unifiedFamilyAppointments: [],
+          separateFamilyAppointments: [],
+          totalStopPrice: Number(orphan.price || 0),
+          allFinished:
+            orphan.status === 'completada' || orphan.status === 'no_asistio' || orphan.status === 'cancelada',
+          hasActiveUnified: false,
+        });
+      }
+    }
+  }
+
+  return stops;
+}
+
 function BarberDashboardContent() {
   const router = useRouter();
   const [activeTab, setActiveTab] = useState<DashboardTab>('ruta');
@@ -132,10 +263,12 @@ function BarberDashboardContent() {
     setConfirmModal((prev) => ({ ...prev, isOpen: false }));
   };
 
-  // Service Closure & Payment Modal State (Supports Multi-Transfer Breakdown)
+  // Service Closure & Payment Modal State (Supports Multi-Transfer Breakdown & Unified Family Bills)
   const [closureModal, setClosureModal] = useState<{
     isOpen: boolean;
     appointment: AppointmentWithDetails | null;
+    unifiedAppointments?: AppointmentWithDetails[];
+    totalAmount?: number;
     paymentMethod: PaymentMethod;
     cashAmount: number;
     transfers: TransferItem[];
@@ -143,6 +276,8 @@ function BarberDashboardContent() {
   }>({
     isOpen: false,
     appointment: null,
+    unifiedAppointments: [],
+    totalAmount: 0,
     paymentMethod: 'efectivo',
     cashAmount: 0,
     transfers: [],
@@ -150,7 +285,15 @@ function BarberDashboardContent() {
   });
 
   const closeClosureModal = () => {
-    setClosureModal((prev) => ({ ...prev, isOpen: false, appointment: null, error: null, transfers: [] }));
+    setClosureModal((prev) => ({
+      ...prev,
+      isOpen: false,
+      appointment: null,
+      unifiedAppointments: [],
+      totalAmount: 0,
+      error: null,
+      transfers: [],
+    }));
   };
 
   const handleLogout = () => {
@@ -194,6 +337,22 @@ function BarberDashboardContent() {
   // Tab 4: Finanzas
   const [financialReport, setFinancialReport] = useState<FinancialReport | null>(null);
   const [isLoadingFinances, setIsLoadingFinances] = useState(false);
+
+  const handlePrevMonth = () => {
+    const [y, m] = currentMonth.split('-').map(Number);
+    const prevDate = new Date(y, m - 2, 1);
+    const prevY = prevDate.getFullYear();
+    const prevM = String(prevDate.getMonth() + 1).padStart(2, '0');
+    setCurrentMonth(`${prevY}-${prevM}`);
+  };
+
+  const handleNextMonth = () => {
+    const [y, m] = currentMonth.split('-').map(Number);
+    const nextDate = new Date(y, m, 1);
+    const nextY = nextDate.getFullYear();
+    const nextM = String(nextDate.getMonth() + 1).padStart(2, '0');
+    setCurrentMonth(`${nextY}-${nextM}`);
+  };
 
   // Tab 5: Ajustes
   const [barberConfig, setBarberConfig] = useState<BarberConfig | null>(null);
@@ -244,6 +403,12 @@ function BarberDashboardContent() {
     active: true,
     error: null,
   });
+
+  // Modal for Spontaneous Walk-in Appointments
+  const [isWalkInModalOpen, setIsWalkInModalOpen] = useState(false);
+
+  // Modal for In-Situ Family Services
+  const [familyModalAppointment, setFamilyModalAppointment] = useState<AppointmentWithDetails | null>(null);
 
   // Toast notification state
   const [toastMessage, setToastMessage] = useState<{
@@ -329,13 +494,14 @@ function BarberDashboardContent() {
       }
     }
 
-    // Load initial barber configuration and payment accounts
+    // Load initial barber configuration, payment accounts and active services
     getBarberConfig().then((cfg) => {
       setBarberConfig(cfg);
       if (cfg.custom_banks && cfg.custom_banks.length > 0) {
         setBanksList(cfg.custom_banks);
       }
     });
+    getAllServices().then(setAllServices);
   }, []);
 
   // Fetch appointments when selectedDate changes (Strict Date Filtering + Realtime)
@@ -445,6 +611,50 @@ function BarberDashboardContent() {
   // ACTIONS: Workflow & WhatsApp Triggers
   // =========================================================================
 
+  const handleWalkInSuccess = (newApp: AppointmentWithDetails, walkInMode: 'en_sitio' | 'completada') => {
+    // If appointment is for selectedDate, optimistically inject into list
+    if (newApp.appointment_date === selectedDate) {
+      setAppointments((prev) => {
+        const exists = prev.some((a) => a.id === newApp.id);
+        if (exists) return prev.map((a) => (a.id === newApp.id ? newApp : a));
+        return [newApp, ...prev];
+      });
+    }
+
+    showToast(
+      walkInMode === 'completada' ? 'Servicio Cobrado y Finalizado' : 'Servicio Walk-in Iniciado',
+      walkInMode === 'completada'
+        ? `Se registró el cobro de ${formatCOP(Number(newApp.price))} a ${newApp.client?.full_name || 'Cliente'}.`
+        : `Cliente ${newApp.client?.full_name || 'Espontáneo'} añadido en sitio a tu ruta.`
+    );
+
+    // Refresh monthly financial metrics
+    if (currentMonth) {
+      getMonthFinancialReport(currentMonth).then(setFinancialReport);
+    }
+  };
+
+  const handleFamilyServiceSuccess = (newApp: AppointmentWithDetails, chargeMode: 'unificado' | 'separado') => {
+    if (newApp.appointment_date === selectedDate) {
+      setAppointments((prev) => {
+        const exists = prev.some((a) => a.id === newApp.id);
+        if (exists) return prev.map((a) => (a.id === newApp.id ? newApp : a));
+        return [newApp, ...prev];
+      });
+    }
+
+    showToast(
+      'Servicio Familiar Registrado',
+      chargeMode === 'unificado'
+        ? `Se sumó ${newApp.service.name} (${formatCOP(Number(newApp.price))}) a la parada actual.`
+        : `Se añadió ${newApp.service.name} con cobro separado.`
+    );
+
+    if (currentMonth) {
+      getMonthFinancialReport(currentMonth).then(setFinancialReport);
+    }
+  };
+
   const handleActionAlistando = async (app: AppointmentWithDetails) => {
     setActionLoadingId(app.id);
     const success = await updateAppointmentStatus(app.id, 'alistando');
@@ -455,11 +665,14 @@ function BarberDashboardContent() {
         prev.map((a) => (a.id === app.id ? { ...a, status: 'alistando' } : a))
       );
 
-      const trackingUrl = `${baseUrl}/track/${app.tracking_token}`;
-      const msg = encodeURIComponent(
-        `¡Hola ${app.client.full_name}! Ya estoy alistando y desinfectando mis herramientas para ir a tu domicilio. Puedes ver el estado en vivo aquí: ${trackingUrl}`
-      );
-      window.open(`https://wa.me/57${app.client.phone.slice(-10)}?text=${msg}`, '_blank');
+      const hasPhone = app.client.phone && !app.client.phone.startsWith('ESP-') && app.client.phone.replace(/\D/g, '').length >= 7;
+      if (hasPhone) {
+        const trackingUrl = `${baseUrl}/track/${app.tracking_token}`;
+        const msg = encodeURIComponent(
+          `¡Hola ${app.client.full_name}! Ya estoy alistando y desinfectando mis herramientas para ir a tu domicilio. Puedes ver el estado en vivo aquí: ${trackingUrl}`
+        );
+        window.open(`https://wa.me/57${app.client.phone.slice(-10)}?text=${msg}`, '_blank');
+      }
     }
   };
 
@@ -488,11 +701,14 @@ function BarberDashboardContent() {
         prev.map((a) => (a.id === app.id ? { ...a, status: 'en_camino' } : a))
       );
 
-      const trackingUrl = `${baseUrl}/track/${app.tracking_token}`;
-      const msg = encodeURIComponent(
-        `¡Voy en camino a tu ubicación! 🛵 Llego en aprox. ${formatTravelTime(app.travel_time_minutes)}. Sigue mi recorrido aquí: ${trackingUrl}`
-      );
-      window.open(`https://wa.me/57${app.client.phone.slice(-10)}?text=${msg}`, '_blank');
+      const hasPhone = app.client.phone && !app.client.phone.startsWith('ESP-') && app.client.phone.replace(/\D/g, '').length >= 7;
+      if (hasPhone) {
+        const trackingUrl = `${baseUrl}/track/${app.tracking_token}`;
+        const msg = encodeURIComponent(
+          `¡Voy en camino a tu ubicación! 🛵 Llego en aprox. ${formatTravelTime(app.travel_time_minutes)}. Sigue mi recorrido aquí: ${trackingUrl}`
+        );
+        window.open(`https://wa.me/57${app.client.phone.slice(-10)}?text=${msg}`, '_blank');
+      }
     }
   };
 
@@ -506,21 +722,32 @@ function BarberDashboardContent() {
         prev.map((a) => (a.id === app.id ? { ...a, status: 'en_sitio' } : a))
       );
 
-      const msg = encodeURIComponent(
-        `¡Hola ${app.client.full_name}! Ya estoy afuera de tu domicilio. 📍`
-      );
-      window.open(`https://wa.me/57${app.client.phone.slice(-10)}?text=${msg}`, '_blank');
+      const hasPhone = app.client.phone && !app.client.phone.startsWith('ESP-') && app.client.phone.replace(/\D/g, '').length >= 7;
+      if (hasPhone) {
+        const msg = encodeURIComponent(
+          `¡Hola ${app.client.full_name}! Ya estoy afuera de tu domicilio. 📍`
+        );
+        window.open(`https://wa.me/57${app.client.phone.slice(-10)}?text=${msg}`, '_blank');
+      }
     }
   };
 
-  const handleActionCompletada = (app: AppointmentWithDetails) => {
-    const total = Number(app.price || 0);
+  const handleActionCompletada = (
+    app: AppointmentWithDetails,
+    unifiedAppointments: AppointmentWithDetails[] = []
+  ) => {
+    const totalPrimary = Number(app.price || 0);
+    const totalUnified = unifiedAppointments.reduce((sum, u) => sum + Number(u.price || 0), 0);
+    const grandTotal = totalPrimary + totalUnified;
+
     const initialBank = (availableBanks[0]?.id as BankEntity) || 'nequi';
     setClosureModal({
       isOpen: true,
       appointment: app,
+      unifiedAppointments,
+      totalAmount: grandTotal,
       paymentMethod: 'efectivo',
-      cashAmount: total,
+      cashAmount: grandTotal,
       transfers: [
         {
           id: `tr-${Date.now()}-1`,
@@ -534,7 +761,7 @@ function BarberDashboardContent() {
 
   const handleAddTransferRow = () => {
     if (closureModal.transfers.length >= 3) return;
-    const total = Number(closureModal.appointment?.price || 0);
+    const total = Number(closureModal.totalAmount || closureModal.appointment?.price || 0);
     const cash = closureModal.paymentMethod === 'mixto' ? Number(closureModal.cashAmount) || 0 : 0;
     const currentSum = closureModal.transfers.reduce((acc, t) => acc + (Number(t.amount) || 0), 0);
     const remaining = Math.max(0, total - (cash + currentSum));
@@ -642,7 +869,7 @@ function BarberDashboardContent() {
   };
 
   const handleFillTransferRemaining = (targetId: string) => {
-    const total = Number(closureModal.appointment?.price || 0);
+    const total = Number(closureModal.totalAmount || closureModal.appointment?.price || 0);
     const cash = closureModal.paymentMethod === 'mixto' ? Number(closureModal.cashAmount) || 0 : 0;
     const otherTransfers = closureModal.transfers
       .filter((t) => t.id !== targetId)
@@ -659,7 +886,8 @@ function BarberDashboardContent() {
   const handleConfirmServiceClosure = async () => {
     if (!closureModal.appointment) return;
     const app = closureModal.appointment;
-    const total = Number(app.price || 0);
+    const unifiedChildren = closureModal.unifiedAppointments || [];
+    const total = Number(closureModal.totalAmount || app.price || 0);
 
     const cash = closureModal.paymentMethod === 'transferencia' ? 0 : Number(closureModal.cashAmount) || 0;
     const sumTransfers = closureModal.paymentMethod === 'efectivo'
@@ -670,7 +898,7 @@ function BarberDashboardContent() {
       if (sumTransfers !== total) {
         setClosureModal((prev) => ({
           ...prev,
-          error: `El total de las transferencias (${formatCOP(sumTransfers)}) debe ser exactamente igual a la tarifa del servicio (${formatCOP(total)}).`,
+          error: `El total de las transferencias (${formatCOP(sumTransfers)}) debe ser exactamente igual a la tarifa total de la visita (${formatCOP(total)}).`,
         }));
         return;
       }
@@ -679,7 +907,7 @@ function BarberDashboardContent() {
       if (sumTotal !== total) {
         setClosureModal((prev) => ({
           ...prev,
-          error: `La suma de efectivo y transferencias (${formatCOP(sumTotal)}) debe ser exactamente igual a la tarifa del servicio (${formatCOP(total)}).`,
+          error: `La suma de efectivo y transferencias (${formatCOP(sumTotal)}) debe ser exactamente igual a la tarifa total de la visita (${formatCOP(total)}).`,
         }));
         return;
       }
@@ -690,25 +918,43 @@ function BarberDashboardContent() {
       : closureModal.transfers.filter((t) => Number(t.amount) > 0);
 
     setActionLoadingId(app.id);
-    const success = await completeAppointment(app.id, app.client_id, {
-      payment_method: closureModal.paymentMethod,
-      cash_amount: cash,
-      transfer_amount: sumTransfers,
-      transfer_breakdown: activeTransfers,
-    });
+
+    let success = false;
+    if (unifiedChildren.length > 0) {
+      success = await completeStopWithFamilyAppointments(
+        app.id,
+        app.client_id,
+        unifiedChildren.map((c) => ({ id: c.id, clientId: c.client_id })),
+        {
+          payment_method: closureModal.paymentMethod,
+          cash_amount: cash,
+          transfer_amount: sumTransfers,
+          transfer_breakdown: activeTransfers,
+        }
+      );
+    } else {
+      success = await completeAppointment(app.id, app.client_id, {
+        payment_method: closureModal.paymentMethod,
+        cash_amount: cash,
+        transfer_amount: sumTransfers,
+        transfer_breakdown: activeTransfers,
+      });
+    }
+
     setActionLoadingId(null);
 
     if (success) {
+      const completedIds = new Set([app.id, ...unifiedChildren.map((c) => c.id)]);
       setAppointments((prev) =>
         prev.map((a) =>
-          a.id === app.id
+          completedIds.has(a.id)
             ? {
                 ...a,
                 status: 'completada',
                 payment_method: closureModal.paymentMethod,
-                cash_amount: cash,
-                transfer_amount: sumTransfers,
-                transfer_breakdown: activeTransfers,
+                cash_amount: a.id === app.id ? cash : 0,
+                transfer_amount: a.id === app.id ? sumTransfers : 0,
+                transfer_breakdown: a.id === app.id ? activeTransfers : [],
               }
             : a
         )
@@ -716,10 +962,21 @@ function BarberDashboardContent() {
 
       closeClosureModal();
 
-      // Refresh financial report if viewed or for the active month
+      showToast(
+        unifiedChildren.length > 0 ? 'Visita Familiar Cobrada' : 'Servicio Cobrado',
+        unifiedChildren.length > 0
+          ? `Se completaron ${1 + unifiedChildren.length} servicios en la parada de ${app.client.full_name} por un total de ${formatCOP(total)}.`
+          : `El cobro de ${app.client.full_name} por ${formatCOP(total)} fue registrado con éxito.`
+      );
+
       if (currentMonth) {
         getMonthFinancialReport(currentMonth).then(setFinancialReport);
       }
+    } else {
+      setClosureModal((prev) => ({
+        ...prev,
+        error: 'Ocurrió un error al registrar el cobro en la base de datos.',
+      }));
     }
   };
 
@@ -1108,15 +1365,19 @@ function BarberDashboardContent() {
     };
   }, [appointments]);
 
-  // Split appointments into Active (Pending/In Progress) vs Finished (Completed/No-Show/Cancelled)
-  const activeAppointments = useMemo(
-    () => appointments.filter((a) => a.status !== 'completada' && a.status !== 'no_asistio' && a.status !== 'cancelada'),
-    [appointments]
+  // Physical Stops Grouping: groups primary appointments with their in-situ family services
+  const physicalStops = useMemo(() => {
+    return groupAppointmentsIntoStops(appointments);
+  }, [appointments]);
+
+  const activeStops = useMemo(
+    () => physicalStops.filter((stop) => !stop.allFinished),
+    [physicalStops]
   );
 
-  const finishedAppointments = useMemo(
-    () => appointments.filter((a) => a.status === 'completada' || a.status === 'no_asistio' || a.status === 'cancelada'),
-    [appointments]
+  const finishedStops = useMemo(
+    () => physicalStops.filter((stop) => stop.allFinished),
+    [physicalStops]
   );
 
   // Filtered clients for recovery
@@ -1125,20 +1386,24 @@ function BarberDashboardContent() {
     return clients.filter((c) => c.needsRecovery);
   }, [clients, filterNeedsRecovery]);
 
-  const renderAppointmentCard = (app: AppointmentWithDetails) => {
-    const isCompleted = app.status === 'completada';
+  const renderPhysicalStopCard = (stop: PhysicalStop, stopIndex: number) => {
+    const app = stop.primaryAppointment;
+    const isCompleted = stop.allFinished;
     const isNoShow = app.status === 'no_asistio';
     const isCancelled = app.status === 'cancelada';
-    const isFinished = isCompleted || isNoShow || isCancelled;
+    const isFinished = stop.allFinished;
     const isActionLoading = actionLoadingId === app.id;
-    const stopIndex = appointments.findIndex((x) => x.id === app.id);
+
+    const hasFamilyServices =
+      stop.unifiedFamilyAppointments.length > 0 || stop.separateFamilyAppointments.length > 0;
+    const totalServicesCount = 1 + stop.unifiedFamilyAppointments.length + stop.separateFamilyAppointments.length;
 
     const googleMapsUrl = `https://www.google.com/maps/dir/?api=1&destination=${app.client.lat},${app.client.lng}`;
     const trackingUrl = `${baseUrl}/track/${app.tracking_token}`;
 
     return (
       <div
-        key={app.id}
+        key={stop.id}
         className={`bg-neutral-900/90 border rounded-3xl p-5 sm:p-6 shadow-xl transition-all space-y-4 ${
           isCompleted
             ? 'border-emerald-500/30 opacity-75'
@@ -1146,6 +1411,8 @@ function BarberDashboardContent() {
             ? 'border-rose-500/30 opacity-60'
             : isCancelled
             ? 'border-neutral-800 opacity-60 bg-neutral-950/60'
+            : hasFamilyServices
+            ? 'border-blue-500/40 hover:border-blue-500/60 shadow-blue-500/5'
             : 'border-neutral-800 hover:border-neutral-700'
         }`}
       >
@@ -1153,15 +1420,26 @@ function BarberDashboardContent() {
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-800/80 pb-3">
           <div className="flex items-center gap-2.5">
             <span className="w-7 h-7 rounded-xl bg-amber-500/20 text-amber-400 font-extrabold text-xs flex items-center justify-center border border-amber-500/30">
-              #{stopIndex >= 0 ? stopIndex + 1 : 1}
+              #{stopIndex + 1}
             </span>
             <div className="flex items-center gap-2">
               <span className="text-base font-extrabold text-white">
                 {app.start_time.slice(0, 5)} - {app.end_time.slice(0, 5)}
               </span>
-              <span className="px-2.5 py-0.5 rounded-lg bg-blue-500/10 text-blue-400 border border-blue-500/20 text-[11px] font-mono flex items-center gap-1">
-                🛵 ~{formatTravelTime(app.travel_time_minutes)} viaje
-              </span>
+              {hasFamilyServices ? (
+                <span className="px-2.5 py-0.5 rounded-lg bg-blue-500/15 text-blue-300 border border-blue-500/30 text-[11px] font-bold flex items-center gap-1">
+                  <Users className="w-3 h-3 text-blue-400" />
+                  Parada Familiar ({totalServicesCount} servicios)
+                </span>
+              ) : app.notes?.includes('[Walk-in]') || app.travel_time_minutes === 0 ? (
+                <span className="px-2.5 py-0.5 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[11px] font-bold flex items-center gap-1">
+                  ⚡ Walk-in
+                </span>
+              ) : (
+                <span className="px-2.5 py-0.5 rounded-lg bg-blue-500/10 text-blue-400 border border-blue-500/20 text-[11px] font-mono flex items-center gap-1">
+                  🛵 ~{formatTravelTime(app.travel_time_minutes)} viaje
+                </span>
+              )}
             </div>
           </div>
 
@@ -1177,28 +1455,37 @@ function BarberDashboardContent() {
             )}
             <span
               className={`px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wider ${
-                app.status === 'completada'
+                isCompleted
                   ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
-                  : app.status === 'no_asistio'
+                  : isNoShow
                   ? 'bg-rose-500/20 text-rose-400 border border-rose-500/30'
-                  : app.status === 'cancelada'
+                  : isCancelled
                   ? 'bg-neutral-800 text-neutral-400 border border-neutral-700'
                   : app.status === 'en_camino'
                   ? 'bg-blue-500/20 text-blue-400 border border-blue-500/30 animate-pulse'
                   : 'bg-amber-500/20 text-amber-400 border border-amber-500/30'
               }`}
             >
-              {app.status === 'cancelada' ? '❌ Cancelada' : app.status}
+              {isCancelled ? '❌ Cancelada' : isCompleted ? '✅ Visita Atendida' : app.status}
             </span>
           </div>
         </div>
 
-        {/* Client & Service Info */}
+        {/* Client & Service Info (Titular) */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
           <div className="sm:col-span-2 space-y-1">
             <div className="flex items-center gap-2">
-              <span className="text-sm font-bold text-white">{app.client.full_name}</span>
-              <span className="text-neutral-400 font-mono">({app.client.phone})</span>
+              <span className="text-sm font-bold text-white flex items-center gap-1.5">
+                {app.client.full_name}
+                <span className="text-[10px] font-semibold text-neutral-400 bg-neutral-800 px-2 py-0.2 rounded-full">
+                  Titular
+                </span>
+              </span>
+              {app.client.phone.startsWith('ESP-') ? (
+                <span className="text-neutral-500 font-mono text-[11px]">(Sin celular)</span>
+              ) : (
+                <span className="text-neutral-400 font-mono">({app.client.phone})</span>
+              )}
             </div>
             <div className="text-neutral-300 flex items-start gap-1.5">
               <MapPin className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
@@ -1224,6 +1511,99 @@ function BarberDashboardContent() {
           </div>
         </div>
 
+        {/* CONTENEDOR DE SERVICIOS FAMILIARES ANIDADOS */}
+        {hasFamilyServices && (
+          <div className="p-3.5 rounded-2xl bg-neutral-950/80 border border-blue-500/25 space-y-2.5 animate-fadeIn">
+            <div className="flex items-center justify-between text-xs pb-1 border-b border-neutral-800/80">
+              <span className="font-bold text-blue-300 flex items-center gap-1.5">
+                <Users className="w-4 h-4 text-blue-400" />
+                Servicios Adicionales en este Domicilio ({stop.unifiedFamilyAppointments.length + stop.separateFamilyAppointments.length})
+              </span>
+              <span className="text-[10px] text-neutral-400 font-mono">Misma Parada</span>
+            </div>
+
+            {/* Familiares con Cuenta Unificada */}
+            {stop.unifiedFamilyAppointments.map((fam) => (
+              <div
+                key={fam.id}
+                className="p-2.5 rounded-xl bg-neutral-900/90 border border-blue-500/30 flex items-center justify-between text-xs transition"
+              >
+                <div>
+                  <div className="font-bold text-white flex items-center gap-1.5">
+                    <span>{fam.client.full_name}</span>
+                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-blue-500/20 text-blue-300 font-semibold border border-blue-500/30">
+                      Cuenta Unificada
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-neutral-400 mt-0.5">
+                    {fam.service.name} • {fam.service.duration_minutes} min
+                  </div>
+                </div>
+                <div className="text-right">
+                  <div className="font-bold text-emerald-400">{formatCOP(fam.price)}</div>
+                  <span
+                    className={`text-[10px] uppercase font-bold ${
+                      fam.status === 'completada' ? 'text-emerald-400' : 'text-amber-400'
+                    }`}
+                  >
+                    {fam.status === 'completada' ? '✓ Cobrado' : 'Pendiente'}
+                  </span>
+                </div>
+              </div>
+            ))}
+
+            {/* Familiares con Cobro Separado */}
+            {stop.separateFamilyAppointments.map((fam) => (
+              <div
+                key={fam.id}
+                className="p-2.5 rounded-xl bg-neutral-900/90 border border-neutral-800 flex items-center justify-between text-xs transition"
+              >
+                <div>
+                  <div className="font-bold text-white flex items-center gap-1.5">
+                    <span>{fam.client.full_name}</span>
+                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-neutral-800 text-neutral-300 font-semibold border border-neutral-700">
+                      Cobro Separado
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-neutral-400 mt-0.5">
+                    {fam.service.name} • {fam.service.duration_minutes} min
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="font-bold text-emerald-400">{formatCOP(fam.price)}</span>
+                  {fam.status !== 'completada' && (
+                    <button
+                      type="button"
+                      onClick={() => handleActionCompletada(fam)}
+                      className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold transition shadow-sm cursor-pointer"
+                    >
+                      Cobrar
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* BANNER TOTALIZADOR DE LA VISITA (Si hay servicios unificados) */}
+        {stop.unifiedFamilyAppointments.length > 0 && (
+          <div className="p-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-between text-xs">
+            <div>
+              <span className="font-bold text-emerald-400 flex items-center gap-1">
+                <Receipt className="w-3.5 h-3.5" />
+                Total Visita Unificada:
+              </span>
+              <div className="text-[11px] text-neutral-400">
+                {formatCOP(app.price)} titular + {formatCOP(stop.totalStopPrice - Number(app.price))} familiares unificados
+              </div>
+            </div>
+            <div className="text-lg font-black text-emerald-400">
+              {formatCOP(stop.totalStopPrice)}
+            </div>
+          </div>
+        )}
+
         {/* Motivo de Cancelación / Detalle si aplica */}
         {(isCancelled || isNoShow) && app.notes && (
           <div className="text-[11px] text-neutral-400 bg-neutral-950/80 border border-neutral-800 px-3 py-1.5 rounded-xl flex items-center gap-1.5">
@@ -1232,7 +1612,7 @@ function BarberDashboardContent() {
           </div>
         )}
 
-        {/* Navigation button */}
+        {/* Botón Único de Navegación para la Parada */}
         <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-neutral-800/60">
           <a
             href={googleMapsUrl}
@@ -1241,7 +1621,7 @@ function BarberDashboardContent() {
             className="px-3.5 py-2 rounded-xl bg-neutral-950 border border-neutral-800 hover:border-amber-500/50 text-xs font-semibold text-amber-400 flex items-center gap-1.5 transition"
           >
             <Compass className="w-3.5 h-3.5" />
-            Ir con Google Maps / Waze
+            Ir a este Domicilio (Maps/Waze)
           </a>
 
           <Link
@@ -1250,9 +1630,24 @@ function BarberDashboardContent() {
             className="px-3 py-1.5 rounded-xl bg-neutral-950 border border-neutral-800 text-[11px] text-neutral-400 hover:text-white flex items-center gap-1 transition"
           >
             <ExternalLink className="w-3 h-3" />
-            Ver tracking cliente
+            Ver tracking titular
           </Link>
         </div>
+
+        {/* Botón para Agregar Familiar en este Domicilio */}
+        {!isCancelled && !isNoShow && (
+          <div className="pt-2 border-t border-neutral-800/60">
+            <button
+              type="button"
+              onClick={() => setFamilyModalAppointment(app)}
+              className="w-full py-2 px-3 rounded-xl bg-blue-500/10 hover:bg-blue-500/20 border border-blue-500/30 text-blue-300 hover:text-blue-200 text-xs font-bold flex items-center justify-center gap-2 transition shadow-sm active:scale-[0.99] cursor-pointer"
+              title="Añadir corte o servicio adicional a un familiar en este mismo domicilio"
+            >
+              <Users className="w-4 h-4 text-blue-400" />
+              <span>+ Agregar Familiar / Adicional en esta parada</span>
+            </button>
+          </div>
+        )}
 
         {/* CONTINGENCY & RETRASOS / REPROGRAMACIÓN / CANCELACIÓN */}
         {!isFinished && (
@@ -1261,7 +1656,6 @@ function BarberDashboardContent() {
               Contingencia & Imprevistos:
             </span>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-              {/* 1. Delay Alert Button */}
               <button
                 type="button"
                 onClick={() => handleOpenDelayModal(app)}
@@ -1271,7 +1665,6 @@ function BarberDashboardContent() {
                 <span>Aviso Retraso (+15/+30m)</span>
               </button>
 
-              {/* 2. Quick Reschedule */}
               <button
                 type="button"
                 onClick={() => handleOpenRescheduleModal(app)}
@@ -1281,7 +1674,6 @@ function BarberDashboardContent() {
                 <span>Reprogramar</span>
               </button>
 
-              {/* 3. Quick Cancel */}
               <button
                 type="button"
                 onClick={() => handleOpenCancelModal(app)}
@@ -1298,11 +1690,10 @@ function BarberDashboardContent() {
         {!isFinished && (
           <div className="pt-2 border-t border-neutral-800/60 space-y-2">
             <span className="text-[11px] font-bold text-neutral-400 uppercase tracking-wider block">
-              Acciones de Ruta (Máquina de Estados + WhatsApp):
+              Acciones de Parada (Máquina de Estados + WhatsApp):
             </span>
 
             <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-              {/* 1. Alistando */}
               <button
                 type="button"
                 disabled={isActionLoading}
@@ -1317,7 +1708,6 @@ function BarberDashboardContent() {
                 🛠️ Alistando
               </button>
 
-              {/* 2. En Camino */}
               <button
                 type="button"
                 disabled={isActionLoading}
@@ -1332,7 +1722,6 @@ function BarberDashboardContent() {
                 🛵 En Camino
               </button>
 
-              {/* 3. En Sitio */}
               <button
                 type="button"
                 disabled={isActionLoading}
@@ -1347,18 +1736,20 @@ function BarberDashboardContent() {
                 📍 En Sitio
               </button>
 
-              {/* 4. Completar */}
               <button
                 type="button"
                 disabled={isActionLoading}
-                onClick={() => handleActionCompletada(app)}
-                className="py-2 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition shadow-sm"
+                onClick={() => handleActionCompletada(app, stop.unifiedFamilyAppointments)}
+                className="py-2 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition shadow-sm cursor-pointer"
               >
                 <CheckCircle2 className="w-3.5 h-3.5" />
-                ✅ Atendido
+                <span>
+                  {stop.unifiedFamilyAppointments.length > 0
+                    ? `✅ Cobrar Visita (${formatCOP(stop.totalStopPrice)})`
+                    : '✅ Atendido'}
+                </span>
               </button>
 
-              {/* 5. No Asistio */}
               <button
                 type="button"
                 disabled={isActionLoading}
@@ -1396,12 +1787,15 @@ function BarberDashboardContent() {
           </div>
 
           <div className="flex items-center gap-2">
-            <Link
-              href="/agendar"
-              className="hidden sm:inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-neutral-950 text-xs font-bold transition shadow-md shadow-amber-500/20"
+            <button
+              type="button"
+              onClick={() => setIsWalkInModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-neutral-950 text-xs font-bold transition shadow-md shadow-amber-500/20 active:scale-95 cursor-pointer"
+              title="Registrar servicio espontáneo / walk-in"
             >
-              + Nueva Cita
-            </Link>
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>+ Walk-in</span>
+            </button>
             <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
               En servicio
@@ -1522,6 +1916,15 @@ function BarberDashboardContent() {
               <div className="flex items-center gap-2">
                 <button
                   type="button"
+                  onClick={() => setIsWalkInModalOpen(true)}
+                  className="px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 bg-amber-500/15 border border-amber-500/30 text-amber-300 hover:bg-amber-500/25 active:scale-95 cursor-pointer"
+                  title="Registrar servicio espontáneo / walk-in"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+                  <span>+ Walk-in</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => setSelectedDate(todayStr)}
                   className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition ${
                     selectedDate === todayStr
@@ -1586,7 +1989,7 @@ function BarberDashboardContent() {
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-bold text-white flex items-center gap-2">
                   <Navigation className="w-4 h-4 text-amber-400" />
-                  Ruta del Día ({activeAppointments.length} pendiente{activeAppointments.length === 1 ? '' : 's'} • {appointments.length} total)
+                  Ruta del Día ({activeStops.length} parada{activeStops.length === 1 ? '' : 's'} pendiente{activeStops.length === 1 ? '' : 's'} • {appointments.length} servicios en total)
                 </h3>
                 <span className="text-[11px] text-neutral-400">Orden cronológico</span>
               </div>
@@ -1609,37 +2012,37 @@ function BarberDashboardContent() {
                 </div>
               ) : (
                 <div className="space-y-4">
-                  {/* Citas Activas / En Curso (Prioridad Superior en la Pantalla) */}
-                  {activeAppointments.length > 0 ? (
+                  {/* Paradas Físicas Activas / En Curso */}
+                  {activeStops.length > 0 ? (
                     <div className="space-y-4">
-                      {activeAppointments.map((app) => renderAppointmentCard(app))}
+                      {activeStops.map((stop, idx) => renderPhysicalStopCard(stop, idx))}
                     </div>
                   ) : (
                     <div className="p-6 rounded-3xl bg-neutral-900/60 border border-emerald-500/20 text-center space-y-2">
                       <div className="w-11 h-11 rounded-2xl bg-emerald-500/10 text-emerald-400 flex items-center justify-center mx-auto border border-emerald-500/20">
                         <CheckCircle2 className="w-6 h-6" />
                       </div>
-                      <h4 className="text-sm font-bold text-white">¡No tienes citas pendientes para esta fecha!</h4>
+                      <h4 className="text-sm font-bold text-white">¡No tienes paradas pendientes para esta fecha!</h4>
                       <p className="text-xs text-neutral-400 max-w-sm mx-auto">
-                        Todas las {finishedAppointments.length} citas de la jornada fueron atendidas o gestionadas.
+                        Todas las {finishedStops.length} paradas ({appointments.length} servicios) de la jornada fueron atendidas o gestionadas.
                       </p>
                     </div>
                   )}
 
-                  {/* Bandeja Colapsable: Citas Finalizadas / Atendidas del Día */}
-                  {finishedAppointments.length > 0 && (
+                  {/* Bandeja Colapsable: Paradas Finalizadas / Atendidas del Día */}
+                  {finishedStops.length > 0 && (
                     <div className="pt-2">
                       <button
                         type="button"
                         onClick={() => setShowFinishedAppointments((prev) => !prev)}
-                        className="w-full flex items-center justify-between p-4 rounded-2xl bg-neutral-900/80 hover:bg-neutral-900 border border-neutral-800 text-xs font-semibold text-neutral-300 transition shadow-sm group"
+                        className="w-full flex items-center justify-between p-4 rounded-2xl bg-neutral-900/80 hover:bg-neutral-900 border border-neutral-800 text-xs font-semibold text-neutral-300 transition shadow-sm group cursor-pointer"
                       >
                         <div className="flex items-center gap-2.5">
                           <div className="w-6 h-6 rounded-lg bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400">
                             <CheckCircle2 className="w-3.5 h-3.5" />
                           </div>
                           <span className="font-bold text-neutral-200">
-                            Ver citas finalizadas / atendidas del día ({finishedAppointments.length})
+                            Ver paradas finalizadas / atendidas del día ({finishedStops.length})
                           </span>
                         </div>
                         <div className="flex items-center gap-1.5 text-neutral-400 group-hover:text-amber-400 text-[11px] transition">
@@ -1654,7 +2057,7 @@ function BarberDashboardContent() {
 
                       {showFinishedAppointments && (
                         <div className="space-y-4 mt-3 animate-fadeIn">
-                          {finishedAppointments.map((app) => renderAppointmentCard(app))}
+                          {finishedStops.map((stop, idx) => renderPhysicalStopCard(stop, idx + activeStops.length))}
                         </div>
                       )}
                     </div>
@@ -1874,22 +2277,80 @@ function BarberDashboardContent() {
         {/* ================================================================= */}
         {activeTab === 'finanzas' && (
           <div className="space-y-6">
-            {/* Month Filter */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-neutral-900/80 border border-neutral-800 rounded-2xl p-4">
-              <div className="flex items-center gap-3">
-                <TrendingUp className="w-5 h-5 text-emerald-400" />
-                <div>
-                  <h2 className="text-sm font-bold text-white">Reporte Financiero Mensual</h2>
-                  <p className="text-xs text-neutral-400">Balance de ingresos vs. pérdidas por inasistencias</p>
+            {/* Mobile-First Month Stepper & Selector */}
+            <div className="bg-neutral-900/90 border border-neutral-800 rounded-3xl p-4 sm:p-5 shadow-xl space-y-3.5">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 flex items-center justify-center shrink-0">
+                    <TrendingUp className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h2 className="text-sm sm:text-base font-bold text-white">Reporte Financiero Mensual</h2>
+                    <p className="text-xs text-neutral-400">Balance de ingresos vs. pérdidas por inasistencias</p>
+                  </div>
                 </div>
+
+                {currentMonth !== getCurrentMonthString() && (
+                  <button
+                    type="button"
+                    onClick={() => setCurrentMonth(getCurrentMonthString())}
+                    className="text-[11px] font-bold text-amber-400 hover:text-amber-300 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 px-2.5 py-1.5 rounded-xl transition flex items-center gap-1.5 shrink-0 active:scale-95 cursor-pointer"
+                    title="Volver al mes actual"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>Mes Actual</span>
+                  </button>
+                )}
               </div>
 
-              <input
-                type="month"
-                value={currentMonth}
-                onChange={(e) => setCurrentMonth(e.target.value)}
-                className="px-3 py-1.5 bg-neutral-950 border border-neutral-800 rounded-xl text-xs text-neutral-200 focus:outline-none focus:border-amber-500"
-              />
+              {/* Controles Táctiles Mobile-First (< Mes Año >) */}
+              <div className="flex items-center justify-between gap-2 p-1.5 bg-neutral-950 border border-neutral-800 rounded-2xl">
+                {/* Botón Mes Anterior */}
+                <button
+                  type="button"
+                  onClick={handlePrevMonth}
+                  className="p-3 rounded-xl bg-neutral-900 hover:bg-neutral-800 text-neutral-300 hover:text-white transition active:scale-95 flex items-center justify-center shrink-0 border border-neutral-800 cursor-pointer shadow-sm"
+                  aria-label="Mes anterior"
+                  title="Mes anterior"
+                >
+                  <ChevronLeft className="w-5 h-5 text-amber-400" />
+                </button>
+
+                {/* Display Central con Overlay Nativo Táctil */}
+                <div className="relative flex-1 flex items-center justify-center py-2.5 px-3 rounded-xl bg-neutral-900/60 hover:bg-neutral-900 transition border border-neutral-800 hover:border-amber-500/50 group cursor-pointer overflow-hidden shadow-inner">
+                  {/* Visual Label */}
+                  <div className="flex items-center gap-2 select-none pointer-events-none">
+                    <Calendar className="w-4 h-4 text-amber-400 group-hover:scale-110 transition-transform" />
+                    <span className="text-sm sm:text-base font-black text-amber-400 tracking-wide capitalize">
+                      {formatMonthYearSpanish(currentMonth)}
+                    </span>
+                    <span className="text-[10px] text-neutral-500 font-medium hidden sm:inline">(Tocar para cambiar)</span>
+                  </div>
+
+                  {/* Input Nativo Invisible cubriendo toda el área táctil */}
+                  <input
+                    type="month"
+                    value={currentMonth}
+                    onChange={(e) => {
+                      if (e.target.value) setCurrentMonth(e.target.value);
+                    }}
+                    className="absolute inset-0 w-full h-full opacity-0 cursor-pointer text-base"
+                    title="Seleccionar mes"
+                    aria-label="Seleccionar mes y año"
+                  />
+                </div>
+
+                {/* Botón Mes Siguiente */}
+                <button
+                  type="button"
+                  onClick={handleNextMonth}
+                  className="p-3 rounded-xl bg-neutral-900 hover:bg-neutral-800 text-neutral-300 hover:text-white transition active:scale-95 flex items-center justify-center shrink-0 border border-neutral-800 cursor-pointer shadow-sm"
+                  aria-label="Mes siguiente"
+                  title="Mes siguiente"
+                >
+                  <ChevronRight className="w-5 h-5 text-amber-400" />
+                </button>
+              </div>
             </div>
 
             {isLoadingFinances ? (
@@ -1964,6 +2425,40 @@ function BarberDashboardContent() {
                     </p>
                   </div>
                 </div>
+
+                {/* Desglose de Bancos / Billeteras Digitales */}
+                {financialReport.bankBreakdown && financialReport.bankBreakdown.length > 0 && (
+                  <div className="bg-neutral-900/90 border border-neutral-800 rounded-3xl p-5 shadow-xl space-y-3">
+                    <div className="flex items-center justify-between border-b border-neutral-800/80 pb-2.5">
+                      <h4 className="text-xs font-bold text-white flex items-center gap-2">
+                        <Smartphone className="w-3.5 h-3.5 text-blue-400" />
+                        <span>Desglose por Cuentas / Billeteras Digitales</span>
+                      </h4>
+                      <span className="text-[11px] font-mono text-blue-400 font-bold">
+                        {formatCOP(financialReport.transferRevenue)} total digital
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5">
+                      {financialReport.bankBreakdown.map((item) => (
+                        <div
+                          key={item.bankId}
+                          className="p-3 rounded-2xl bg-neutral-950/80 border border-neutral-800 flex flex-col justify-between space-y-1"
+                        >
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="font-semibold text-neutral-200 truncate pr-1">{item.bankLabel}</span>
+                            <span className="text-[10px] text-neutral-500 font-mono shrink-0">
+                              {item.count} {item.count === 1 ? 'pago' : 'pagos'}
+                            </span>
+                          </div>
+                          <div className="text-sm sm:text-base font-black text-blue-400 font-mono">
+                            {formatCOP(item.totalAmount)}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 {/* Services Ranking */}
                 <div className="bg-neutral-900/90 border border-neutral-800 rounded-3xl p-6 shadow-xl space-y-4">
@@ -2629,6 +3124,25 @@ function BarberDashboardContent() {
         )}
       </main>
 
+      {/* Modal de Registro de Servicio Espontáneo / Walk-in */}
+      <WalkInModal
+        isOpen={isWalkInModalOpen}
+        onClose={() => setIsWalkInModalOpen(false)}
+        services={allServices}
+        availableBanks={availableBanks}
+        onSuccess={handleWalkInSuccess}
+      />
+
+      {/* Modal de Registro de Servicio Familiar In Situ */}
+      <FamilyServiceModal
+        isOpen={Boolean(familyModalAppointment)}
+        onClose={() => setFamilyModalAppointment(null)}
+        parentAppointment={familyModalAppointment}
+        services={allServices}
+        availableBanks={availableBanks}
+        onSuccess={handleFamilyServiceSuccess}
+      />
+
       {/* Modal de Cierre de Servicio y Registro de Pago */}
       {closureModal.isOpen && closureModal.appointment && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fadeIn">
@@ -2636,25 +3150,63 @@ function BarberDashboardContent() {
             {/* Header */}
             <div className="text-center space-y-1">
               <span className="text-[10px] font-bold uppercase tracking-wider text-amber-400">
-                Finalizar Servicio & Registrar Cobro
+                {closureModal.unifiedAppointments && closureModal.unifiedAppointments.length > 0
+                  ? `Finalizar Visita & Cuenta Unificada (${1 + closureModal.unifiedAppointments.length} servicios)`
+                  : 'Finalizar Servicio & Registrar Cobro'}
               </span>
               <h3 className="text-base sm:text-lg font-black text-white">
                 {closureModal.appointment.client.full_name}
               </h3>
               <p className="text-xs text-neutral-400">
-                {closureModal.appointment.service.name}
+                {closureModal.unifiedAppointments && closureModal.unifiedAppointments.length > 0
+                  ? `${closureModal.appointment.service.name} + ${closureModal.unifiedAppointments.length} familiar(es)`
+                  : closureModal.appointment.service.name}
               </p>
             </div>
 
             {/* Total Price Card */}
-            <div className="p-3.5 rounded-2xl bg-neutral-950/90 border border-neutral-800 flex items-center justify-between">
-              <div>
-                <span className="text-neutral-500 text-[11px]">Total a Cobrar</span>
-                <div className="text-xs text-neutral-300 font-medium">Tarifa del servicio</div>
+            <div className="p-3.5 rounded-2xl bg-neutral-950/90 border border-neutral-800 space-y-2">
+              <div className="flex items-center justify-between">
+                <div>
+                  <span className="text-neutral-500 text-[11px]">
+                    {closureModal.unifiedAppointments && closureModal.unifiedAppointments.length > 0
+                      ? 'Total Parada (Cuenta Unificada)'
+                      : 'Total a Cobrar'}
+                  </span>
+                  <div className="text-xs text-neutral-300 font-medium">
+                    {closureModal.unifiedAppointments && closureModal.unifiedAppointments.length > 0
+                      ? 'Titular + Servicios Adicionales'
+                      : 'Tarifa del servicio'}
+                  </div>
+                </div>
+                <div className="text-xl sm:text-2xl font-black text-emerald-400">
+                  {formatCOP(closureModal.totalAmount || closureModal.appointment.price)}
+                </div>
               </div>
-              <div className="text-xl sm:text-2xl font-black text-emerald-400">
-                {formatCOP(closureModal.appointment.price)}
-              </div>
+
+              {/* Si hay familiares unificados, mostramos el desglose rápido */}
+              {closureModal.unifiedAppointments && closureModal.unifiedAppointments.length > 0 && (
+                <div className="pt-2 border-t border-neutral-800/80 space-y-1">
+                  <div className="flex items-center justify-between text-[11px] text-neutral-300">
+                    <span className="truncate pr-2 font-medium">
+                      👤 {closureModal.appointment.client.full_name} ({closureModal.appointment.service.name})
+                    </span>
+                    <span className="font-mono text-neutral-400 shrink-0">
+                      {formatCOP(closureModal.appointment.price)}
+                    </span>
+                  </div>
+                  {closureModal.unifiedAppointments.map((uApp) => (
+                    <div key={uApp.id} className="flex items-center justify-between text-[11px] text-amber-300/90">
+                      <span className="truncate pr-2">
+                        👥 {uApp.client.full_name} ({uApp.service.name})
+                      </span>
+                      <span className="font-mono text-amber-400/90 shrink-0">
+                        {formatCOP(uApp.price)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
             {/* Payment Method Selector */}
@@ -2668,7 +3220,7 @@ function BarberDashboardContent() {
                 <button
                   type="button"
                   onClick={() => {
-                    const total = Number(closureModal.appointment?.price || 0);
+                    const total = Number(closureModal.totalAmount || closureModal.appointment?.price || 0);
                     setClosureModal((prev) => ({
                       ...prev,
                       paymentMethod: 'efectivo',
@@ -2690,7 +3242,7 @@ function BarberDashboardContent() {
                 <button
                   type="button"
                   onClick={() => {
-                    const total = Number(closureModal.appointment?.price || 0);
+                    const total = Number(closureModal.totalAmount || closureModal.appointment?.price || 0);
                     setClosureModal((prev) => {
                       const currentTransfers = prev.transfers.length > 0
                         ? prev.transfers
@@ -2721,7 +3273,7 @@ function BarberDashboardContent() {
                 <button
                   type="button"
                   onClick={() => {
-                    const total = Number(closureModal.appointment?.price || 0);
+                    const total = Number(closureModal.totalAmount || closureModal.appointment?.price || 0);
                     const half = Math.floor(total / 2);
                     const transferHalf = total - half;
                     setClosureModal((prev) => {
@@ -2761,7 +3313,7 @@ function BarberDashboardContent() {
                 <div>
                   <span className="text-xs font-bold text-white block">Cobro 100% en Efectivo</span>
                   <span className="text-[11px] text-neutral-400">
-                    Recibe {formatCOP(closureModal.appointment.price)} en mano. No requiere cuentas bancarias.
+                    Recibe {formatCOP(closureModal.totalAmount || closureModal.appointment.price)} en mano. No requiere cuentas bancarias.
                   </span>
                 </div>
               </div>
@@ -2831,7 +3383,7 @@ function BarberDashboardContent() {
                   {/* Filas dinámicas */}
                   <div className="space-y-2">
                     {closureModal.transfers.map((item, idx) => {
-                      const total = Number(closureModal.appointment?.price || 0);
+                      const total = Number(closureModal.totalAmount || closureModal.appointment?.price || 0);
                       const currentCash = closureModal.paymentMethod === 'mixto' ? Number(closureModal.cashAmount) || 0 : 0;
                       const otherTransfers = closureModal.transfers
                         .filter((t) => t.id !== item.id)
@@ -2913,7 +3465,7 @@ function BarberDashboardContent() {
 
                 {/* Badge de Balance y Validación en Tiempo Real */}
                 {(() => {
-                  const total = Number(closureModal.appointment.price || 0);
+                  const total = Number(closureModal.totalAmount || closureModal.appointment.price || 0);
                   const cash = closureModal.paymentMethod === 'transferencia' ? 0 : Number(closureModal.cashAmount) || 0;
                   const sumTransfers = closureModal.transfers.reduce((acc, t) => acc + (Number(t.amount) || 0), 0);
                   const currentSum = cash + sumTransfers;
@@ -2989,7 +3541,7 @@ function BarberDashboardContent() {
               </button>
 
               {(() => {
-                const total = Number(closureModal.appointment.price || 0);
+                const total = Number(closureModal.totalAmount || closureModal.appointment.price || 0);
                 const cash = closureModal.paymentMethod === 'transferencia' ? 0 : Number(closureModal.cashAmount) || 0;
                 const sumTransfers = closureModal.paymentMethod === 'efectivo'
                   ? 0

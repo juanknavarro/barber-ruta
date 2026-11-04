@@ -15,6 +15,13 @@ export interface ClientWithStats extends Client {
   totalSpent: number;
 }
 
+export interface BankRevenueItem {
+  bankId: string;
+  bankLabel: string;
+  totalAmount: number;
+  count: number;
+}
+
 export interface FinancialReport {
   totalRevenue: number;
   cashRevenue: number;
@@ -28,6 +35,7 @@ export interface FinancialReport {
     count: number;
     totalAmount: number;
   }[];
+  bankBreakdown: BankRevenueItem[];
 }
 
 export interface CompleteAppointmentPayment {
@@ -332,17 +340,33 @@ export async function getClientsWithStats(searchTerm?: string): Promise<ClientWi
   }
 }
 
+export const BANK_DISPLAY_NAMES: Record<string, string> = {
+  nequi: 'Nequi',
+  bancolombia: 'Bancolombia',
+  daviplata: 'Daviplata',
+  bbva: 'BBVA',
+  movii: 'Movii',
+  otro: 'Otros Bancos / QR',
+};
+
 /**
- * Calculates monthly financial report: total revenue, cash vs transfer split, and lost money
+ * Calculates monthly financial report: total revenue, cash vs transfer split, bank breakdown, and lost money
  */
 export async function getMonthFinancialReport(yearMonth: string): Promise<FinancialReport> {
   // yearMonth format: "YYYY-MM"
   try {
+    const [yearStr, monthStr] = yearMonth.split('-');
+    const year = parseInt(yearStr, 10);
+    const month = parseInt(monthStr, 10);
+    const lastDayNumber = new Date(year, month, 0).getDate();
     const startDate = `${yearMonth}-01`;
-    // Approximate end of month
-    const endDate = `${yearMonth}-31`;
+    const endDate = `${yearMonth}-${String(lastDayNumber).padStart(2, '0')}`;
 
-    const { data: appointments, error } = await (supabase.from('appointments') as any)
+    let appointments: any[] | null = null;
+    let error: any = null;
+
+    // Try full select with transfer_breakdown and notes
+    const res = await (supabase.from('appointments') as any)
       .select(`
         id,
         price,
@@ -350,12 +374,39 @@ export async function getMonthFinancialReport(yearMonth: string): Promise<Financ
         payment_method,
         cash_amount,
         transfer_amount,
+        transfer_breakdown,
+        notes,
         service:service_id (name, duration_minutes)
       `)
       .gte('appointment_date', startDate)
       .lte('appointment_date', endDate);
 
+    if (res.error && res.error.message?.includes('transfer_breakdown')) {
+      // Graceful fallback if column is absent
+      const fallbackRes = await (supabase.from('appointments') as any)
+        .select(`
+          id,
+          price,
+          status,
+          payment_method,
+          cash_amount,
+          transfer_amount,
+          notes,
+          service:service_id (name, duration_minutes)
+        `)
+        .gte('appointment_date', startDate)
+        .lte('appointment_date', endDate);
+      appointments = fallbackRes.data;
+      error = fallbackRes.error;
+    } else {
+      appointments = res.data;
+      error = res.error;
+    }
+
     if (error || !appointments) {
+      if (error) {
+        console.error('[getMonthFinancialReport] Supabase query error:', error.message || error);
+      }
       return {
         totalRevenue: 0,
         cashRevenue: 0,
@@ -365,6 +416,7 @@ export async function getMonthFinancialReport(yearMonth: string): Promise<Financ
         lostAppointmentsCount: 0,
         lostHours: 0,
         serviceRanking: [],
+        bankBreakdown: [],
       };
     }
 
@@ -377,6 +429,7 @@ export async function getMonthFinancialReport(yearMonth: string): Promise<Financ
     let lostMinutes = 0;
 
     const rankingMap = new Map<string, { count: number; totalAmount: number }>();
+    const bankMap = new Map<string, { totalAmount: number; count: number }>();
 
     for (const app of appointments as any[]) {
       const price = Number(app.price || 0);
@@ -387,28 +440,73 @@ export async function getMonthFinancialReport(yearMonth: string): Promise<Financ
         totalRevenue += price;
         completedCount++;
 
-        // Payment method breakdown
-        const method = app.payment_method as PaymentMethod | undefined;
-        const cashVal = Number(app.cash_amount ?? 0);
-        const transferVal = Number(app.transfer_amount ?? 0);
-
-        if (method === 'efectivo') {
-          cashRevenue += cashVal > 0 ? cashVal : price;
-        } else if (method === 'transferencia') {
-          transferRevenue += transferVal > 0 ? transferVal : price;
-        } else if (method === 'mixto') {
-          cashRevenue += cashVal;
-          transferRevenue += transferVal;
-        } else {
-          // Default fallback to cash if no method was explicitly set
-          cashRevenue += price;
-        }
-
-        const current = rankingMap.get(serviceName) || { count: 0, totalAmount: 0 };
+        // Service ranking tracks all completed services individually
+        const currentService = rankingMap.get(serviceName) || { count: 0, totalAmount: 0 };
         rankingMap.set(serviceName, {
-          count: current.count + 1,
-          totalAmount: current.totalAmount + price,
+          count: currentService.count + 1,
+          totalAmount: currentService.totalAmount + price,
         });
+
+        // Check if this appointment is an in-situ unified family child appointment
+        // whose payment was already included in the host/primary appointment's total.
+        const isUnifiedChild = Boolean(app.notes?.includes('[UNIFIED_BILL]'));
+
+        if (!isUnifiedChild) {
+          const method = app.payment_method as PaymentMethod | undefined;
+          const hasExplicitAmounts = app.cash_amount !== null && app.cash_amount !== undefined;
+          const cashVal = Number(app.cash_amount ?? 0);
+          const transferVal = Number(app.transfer_amount ?? 0);
+
+          if (hasExplicitAmounts) {
+            cashRevenue += cashVal;
+            transferRevenue += transferVal;
+          } else {
+            // Fallback for legacy appointments created before explicit cash/transfer amount columns
+            if (method === 'transferencia') {
+              transferRevenue += price;
+            } else if (method === 'mixto') {
+              const half = Math.floor(price / 2);
+              cashRevenue += half;
+              transferRevenue += price - half;
+            } else {
+              cashRevenue += price;
+            }
+          }
+
+          // Accumulate digital banks from transfer_breakdown
+          let breakdowns: any[] = [];
+          if (Array.isArray(app.transfer_breakdown)) {
+            breakdowns = app.transfer_breakdown;
+          } else if (typeof app.transfer_breakdown === 'string') {
+            try {
+              breakdowns = JSON.parse(app.transfer_breakdown);
+            } catch {
+              breakdowns = [];
+            }
+          }
+
+          if (breakdowns.length > 0) {
+            for (const item of breakdowns) {
+              const bId = String(item.bank || 'otro').toLowerCase();
+              const amt = Number(item.amount || 0);
+              if (amt > 0) {
+                const current = bankMap.get(bId) || { totalAmount: 0, count: 0 };
+                bankMap.set(bId, {
+                  totalAmount: current.totalAmount + amt,
+                  count: current.count + 1,
+                });
+              }
+            }
+          } else if (transferVal > 0) {
+            // If transfer_amount was saved without a detailed breakdown (e.g. single transfer)
+            const bId = 'nequi';
+            const current = bankMap.get(bId) || { totalAmount: 0, count: 0 };
+            bankMap.set(bId, {
+              totalAmount: current.totalAmount + transferVal,
+              count: current.count + 1,
+            });
+          }
+        }
       } else if (app.status === 'no_asistio' || app.status === 'cancelada') {
         totalLostMoney += price;
         lostCount++;
@@ -424,6 +522,15 @@ export async function getMonthFinancialReport(yearMonth: string): Promise<Financ
       }))
       .sort((a, b) => b.totalAmount - a.totalAmount);
 
+    const bankBreakdown: BankRevenueItem[] = Array.from(bankMap.entries())
+      .map(([bankId, data]) => ({
+        bankId,
+        bankLabel: BANK_DISPLAY_NAMES[bankId] || (bankId.charAt(0).toUpperCase() + bankId.slice(1)),
+        totalAmount: data.totalAmount,
+        count: data.count,
+      }))
+      .sort((a, b) => b.totalAmount - a.totalAmount);
+
     return {
       totalRevenue,
       cashRevenue,
@@ -433,6 +540,7 @@ export async function getMonthFinancialReport(yearMonth: string): Promise<Financ
       lostAppointmentsCount: lostCount,
       lostHours: Number((lostMinutes / 60).toFixed(1)),
       serviceRanking,
+      bankBreakdown,
     };
   } catch (err) {
     console.error('[getMonthFinancialReport] Error:', err);
@@ -445,6 +553,7 @@ export async function getMonthFinancialReport(yearMonth: string): Promise<Financ
       lostAppointmentsCount: 0,
       lostHours: 0,
       serviceRanking: [],
+      bankBreakdown: [],
     };
   }
 }
@@ -482,5 +591,460 @@ export async function getMonthAppointments(yearMonth: string): Promise<Appointme
   } catch (err) {
     console.error('[getMonthAppointments] Exception:', err);
     return [];
+  }
+}
+
+export interface CreateWalkInInput {
+  clientName: string;
+  phone?: string;
+  serviceId: string;
+  price: number;
+  durationMinutes: number;
+  mode: 'en_sitio' | 'completada';
+  gpsCoords?: { lat: number; lng: number } | null;
+  paymentDetails?: {
+    payment_method: PaymentMethod;
+    cash_amount: number;
+    transfer_amount: number;
+    transfer_breakdown?: TransferItem[];
+  };
+  notes?: string;
+}
+
+export interface CreateWalkInResult {
+  success: boolean;
+  appointment?: AppointmentWithDetails;
+  error?: string;
+}
+
+function generateWalkInTrackingToken(): string {
+  const chars = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+  let token = 'BR-W';
+  for (let i = 0; i < 5; i++) {
+    token += chars.charAt(Math.floor(Math.random() * chars.length));
+  }
+  return token;
+}
+
+function getLocalTimes(durationMinutes: number) {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  const dateStr = `${y}-${m}-${d}`;
+
+  const h = now.getHours();
+  const min = now.getMinutes();
+  const startTime = `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}:00`;
+
+  const totalEndMin = h * 60 + min + (durationMinutes || 45);
+  const endH = Math.floor(totalEndMin / 60) % 24;
+  const endM = totalEndMin % 60;
+  const endTime = `${String(endH).padStart(2, '0')}:${String(endM).padStart(2, '0')}:00`;
+
+  return { dateStr, startTime, endTime };
+}
+
+/**
+ * Creates an express walk-in appointment directly from the barber dashboard.
+ * Supports anonymous clients with unique pseudo-identifiers, captures current GPS coords,
+ * sets travel time to 0, and allows starting 'en_sitio' or closing immediately as 'completada'.
+ */
+export async function createWalkInAppointment(input: CreateWalkInInput): Promise<CreateWalkInResult> {
+  try {
+    const nowIso = new Date().toISOString();
+    const { dateStr, startTime, endTime } = getLocalTimes(input.durationMinutes || 45);
+
+    // 1. Resolve coordinates
+    let lat = input.gpsCoords?.lat ?? 8.7509;
+    let lng = input.gpsCoords?.lng ?? -75.8814;
+
+    if (!input.gpsCoords) {
+      try {
+        const { data: config } = await (supabase.from('barber_config') as any)
+          .select('base_lat, base_lng')
+          .limit(1)
+          .maybeSingle();
+        if (config?.base_lat && config?.base_lng) {
+          lat = Number(config.base_lat);
+          lng = Number(config.base_lng);
+        }
+      } catch {
+        // use fallback coordinates
+      }
+    }
+
+    // 2. Client resolution (By phone or anonymous walk-in)
+    let clientId: string;
+    const trimmedPhone = input.phone ? input.phone.replace(/\D/g, '') : '';
+    const hasValidPhone = trimmedPhone.length >= 7;
+
+    if (hasValidPhone) {
+      const searchPhone = trimmedPhone.length >= 10 ? trimmedPhone.slice(-10) : trimmedPhone;
+      const { data: existingClient } = await (supabase.from('clients') as any)
+        .select('*')
+        .or(`phone.eq.${searchPhone},phone.eq.+57${searchPhone}`)
+        .limit(1)
+        .maybeSingle();
+
+      if (existingClient) {
+        clientId = existingClient.id;
+        await (supabase.from('clients') as any)
+          .update({
+            total_visits: (existingClient.total_visits || 0) + 1,
+            last_visit_date: nowIso,
+            lat,
+            lng,
+          })
+          .eq('id', clientId);
+      } else {
+        const { data: newClient, error: clientErr } = await (supabase.from('clients') as any)
+          .insert({
+            phone: searchPhone,
+            full_name: input.clientName.trim() || 'Cliente Espontáneo',
+            address_text: 'Atención en sitio / Walk-in',
+            lat,
+            lng,
+            total_visits: 1,
+            no_shows: 0,
+            last_visit_date: nowIso,
+          })
+          .select()
+          .single();
+
+        if (clientErr || !newClient) {
+          throw new Error(clientErr?.message || 'Error al registrar cliente');
+        }
+        clientId = newClient.id;
+      }
+    } else {
+      // Anonymous / walk-in without phone: generate uncollidable pseudo-phone
+      const pseudoPhone = `ESP-${Date.now().toString().slice(-8)}`;
+      const { data: newClient, error: clientErr } = await (supabase.from('clients') as any)
+        .insert({
+          phone: pseudoPhone,
+          full_name: input.clientName.trim() || 'Cliente Espontáneo',
+          address_text: 'Atención en sitio / Walk-in',
+          lat,
+          lng,
+          total_visits: 1,
+          no_shows: 0,
+          last_visit_date: nowIso,
+        })
+        .select()
+        .single();
+
+      if (clientErr || !newClient) {
+        throw new Error(clientErr?.message || 'Error al crear cliente walk-in');
+      }
+      clientId = newClient.id;
+    }
+
+    // 3. Prepare appointment payload
+    const token = generateWalkInTrackingToken();
+    const isCompleted = input.mode === 'completada';
+
+    const appointmentPayload: any = {
+      tracking_token: token,
+      client_id: clientId,
+      service_id: input.serviceId,
+      appointment_date: dateStr,
+      start_time: startTime,
+      end_time: endTime,
+      travel_time_minutes: 0,
+      price: input.price,
+      status: isCompleted ? 'completada' : 'en_sitio',
+      whatsapp_notified: false,
+      notes: input.notes ? `[Walk-in] ${input.notes}` : '[Walk-in] Atención en sitio',
+    };
+
+    if (isCompleted && input.paymentDetails) {
+      appointmentPayload.payment_method = input.paymentDetails.payment_method;
+      appointmentPayload.cash_amount = input.paymentDetails.cash_amount;
+      appointmentPayload.transfer_amount = input.paymentDetails.transfer_amount;
+      appointmentPayload.transfer_breakdown = input.paymentDetails.transfer_breakdown || [];
+    }
+
+    // 4. Insert appointment with fallback resilience
+    let { data: createdApp, error: appErr } = await (supabase.from('appointments') as any)
+      .insert(appointmentPayload)
+      .select(`
+        *,
+        client:client_id (*),
+        service:service_id (*)
+      `)
+      .single();
+
+    if (
+      appErr &&
+      appErr.message &&
+      (appErr.message.includes('transfer_breakdown') ||
+        appErr.message.includes('column') ||
+        appErr.message.includes('schema cache'))
+    ) {
+      delete appointmentPayload.transfer_breakdown;
+      const retry = await (supabase.from('appointments') as any)
+        .insert(appointmentPayload)
+        .select(`
+          *,
+          client:client_id (*),
+          service:service_id (*)
+        `)
+        .single();
+      createdApp = retry.data;
+      appErr = retry.error;
+    }
+
+    if (appErr || !createdApp) {
+      throw new Error(appErr?.message || 'Error al registrar la cita walk-in');
+    }
+
+    return {
+      success: true,
+      appointment: createdApp as AppointmentWithDetails,
+    };
+  } catch (err: any) {
+    console.error('[createWalkInAppointment] Exception:', err);
+    return {
+      success: false,
+      error: err.message || 'Error inesperado al crear servicio walk-in.',
+    };
+  }
+}
+
+export interface CreateFamilyServiceInput {
+  parentAppointmentId: string;
+  beneficiaryName: string;
+  relationship: string;
+  serviceId: string;
+  price: number;
+  durationMinutes: number;
+  chargeMode: 'unificado' | 'separado';
+  mode: 'en_sitio' | 'completada';
+  paymentDetails?: {
+    payment_method: PaymentMethod;
+    cash_amount: number;
+    transfer_amount: number;
+    transfer_breakdown?: TransferItem[];
+  };
+  notes?: string;
+}
+
+export interface CreateFamilyServiceResult {
+  success: boolean;
+  appointment?: AppointmentWithDetails;
+  error?: string;
+}
+
+/**
+ * Creates an in-situ family or additional service at the same physical stop / location
+ * as an active appointment. Inherits address, coordinates, travel_time = 0,
+ * and sets up unified or separate billing.
+ */
+export async function createFamilyServiceAppointment(
+  input: CreateFamilyServiceInput
+): Promise<CreateFamilyServiceResult> {
+  try {
+    const nowIso = new Date().toISOString();
+
+    // 1. Fetch parent appointment with client details
+    const { data: parentApp, error: parentErr } = await (supabase.from('appointments') as any)
+      .select(`
+        *,
+        client:client_id (*),
+        service:service_id (*)
+      `)
+      .eq('id', input.parentAppointmentId)
+      .single();
+
+    if (parentErr || !parentApp) {
+      throw new Error('No se encontró la cita titular de referencia.');
+    }
+
+    const parentClient = parentApp.client;
+    const parentDate = parentApp.appointment_date;
+
+    // 2. Client resolution:
+    // Create dedicated named profile or associate with parent
+    let targetClientId = parentApp.client_id;
+    const cleanName = input.beneficiaryName.trim() || `${input.relationship} de ${parentClient.full_name}`;
+
+    if (input.chargeMode === 'separado' || cleanName !== parentClient.full_name) {
+      const pseudoPhone = `ESP-FAM-${Date.now().toString().slice(-7)}`;
+      const { data: newClient, error: clientErr } = await (supabase.from('clients') as any)
+        .insert({
+          phone: pseudoPhone,
+          full_name: cleanName,
+          address_text: parentClient.address_text,
+          address_reference: parentClient.address_reference,
+          lat: parentClient.lat,
+          lng: parentClient.lng,
+          total_visits: 1,
+          no_shows: 0,
+          last_visit_date: nowIso,
+        })
+        .select()
+        .single();
+
+      if (!clientErr && newClient) {
+        targetClientId = newClient.id;
+      }
+    }
+
+    // 3. Compute consecutive start & end times
+    const { startTime, endTime } = getLocalTimes(input.durationMinutes || 45);
+
+    const token = generateWalkInTrackingToken();
+    const isCompleted = input.mode === 'completada';
+
+    const noteTag = `[PARENT_ID:${parentApp.id}] ${
+      input.chargeMode === 'unificado' ? '[UNIFIED_BILL] ' : ''
+    }[Familiar: ${input.relationship}] ${cleanName} - Parada con ${parentClient.full_name}${
+      input.chargeMode === 'unificado' ? ' (Cuenta Unificada)' : ''
+    }`;
+
+    const appointmentPayload: any = {
+      tracking_token: token,
+      client_id: targetClientId,
+      service_id: input.serviceId,
+      appointment_date: parentDate,
+      start_time: startTime,
+      end_time: endTime,
+      travel_time_minutes: 0,
+      price: input.price,
+      status: isCompleted ? 'completada' : 'en_sitio',
+      whatsapp_notified: false,
+      notes: input.notes ? `${noteTag} | ${input.notes}` : noteTag,
+    };
+
+    if (isCompleted && input.paymentDetails) {
+      appointmentPayload.payment_method = input.paymentDetails.payment_method;
+      appointmentPayload.cash_amount = input.paymentDetails.cash_amount;
+      appointmentPayload.transfer_amount = input.paymentDetails.transfer_amount;
+      appointmentPayload.transfer_breakdown = input.paymentDetails.transfer_breakdown || [];
+    }
+
+    // 4. Insert appointment with fallback resilience
+    let { data: createdApp, error: appErr } = await (supabase.from('appointments') as any)
+      .insert(appointmentPayload)
+      .select(`
+        *,
+        client:client_id (*),
+        service:service_id (*)
+      `)
+      .single();
+
+    if (
+      appErr &&
+      appErr.message &&
+      (appErr.message.includes('transfer_breakdown') ||
+        appErr.message.includes('column') ||
+        appErr.message.includes('schema cache'))
+    ) {
+      delete appointmentPayload.transfer_breakdown;
+      const retry = await (supabase.from('appointments') as any)
+        .insert(appointmentPayload)
+        .select(`
+          *,
+          client:client_id (*),
+          service:service_id (*)
+        `)
+        .single();
+      createdApp = retry.data;
+      appErr = retry.error;
+    }
+
+    if (appErr || !createdApp) {
+      throw new Error(appErr?.message || 'Error al registrar el servicio familiar.');
+    }
+
+    return {
+      success: true,
+      appointment: createdApp as AppointmentWithDetails,
+    };
+  } catch (err: any) {
+    console.error('[createFamilyServiceAppointment] Exception:', err);
+    return {
+      success: false,
+      error: err.message || 'Error inesperado al registrar servicio familiar.',
+    };
+  }
+}
+
+/**
+ * Completes a primary appointment along with all its unified family services
+ * in a single unified payment transaction.
+ */
+export async function completeStopWithFamilyAppointments(
+  primaryAppointmentId: string,
+  primaryClientId: string,
+  unifiedChildAppointments: { id: string; clientId: string }[],
+  payment: CompleteAppointmentPayment
+): Promise<boolean> {
+  try {
+    const nowIso = new Date().toISOString();
+
+    // 1. Complete primary appointment with the full visit payment
+    const primarySuccess = await completeAppointment(
+      primaryAppointmentId,
+      primaryClientId,
+      payment
+    );
+
+    if (!primarySuccess) {
+      console.error('[completeStopWithFamilyAppointments] Failed to complete primary appointment');
+      return false;
+    }
+
+    // 2. Mark each unified child appointment as completed
+    for (const child of unifiedChildAppointments) {
+      const childPayload: any = {
+        status: 'completada',
+        payment_method: payment.payment_method,
+        cash_amount: 0,
+        transfer_amount: 0,
+        transfer_breakdown: [],
+      };
+
+      let { error: childErr } = await (supabase.from('appointments') as any)
+        .update(childPayload)
+        .eq('id', child.id);
+
+      if (
+        childErr &&
+        childErr.message &&
+        (childErr.message.includes('transfer_breakdown') || childErr.message.includes('column'))
+      ) {
+        delete childPayload.transfer_breakdown;
+        const retry = await (supabase.from('appointments') as any)
+          .update(childPayload)
+          .eq('id', child.id);
+        childErr = retry.error;
+      }
+
+      // Update child client total_visits
+      if (child.clientId) {
+        try {
+          const { data: cData } = await (supabase.from('clients') as any)
+            .select('total_visits')
+            .eq('id', child.clientId)
+            .single();
+          const visits = cData?.total_visits || 0;
+          await (supabase.from('clients') as any)
+            .update({
+              total_visits: visits + 1,
+              last_visit_date: nowIso,
+            })
+            .eq('id', child.clientId);
+        } catch {
+          // ignore client visit update errors
+        }
+      }
+    }
+
+    return true;
+  } catch (err) {
+    console.error('[completeStopWithFamilyAppointments] Exception:', err);
+    return false;
   }
 }
