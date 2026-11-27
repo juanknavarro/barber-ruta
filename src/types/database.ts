@@ -10,6 +10,10 @@ export type AppointmentStatus =
 
 export type PaymentMethod = 'efectivo' | 'transferencia' | 'mixto';
 
+export type OperationMode = 'domicilio' | 'local' | 'hibrido';
+
+export type ServiceMode = 'domicilio' | 'local';
+
 export type BankEntity = 'nequi' | 'bancolombia' | 'daviplata' | 'bbva' | 'movii' | 'otro' | (string & {});
 
 export interface CustomBankConfig {
@@ -36,6 +40,7 @@ export interface BarberConfig {
   work_start_time: string; // e.g., "08:00:00"
   work_end_time: string;   // e.g., "19:00:00"
   buffer_minutes: number;
+  operation_mode?: OperationMode;
   custom_banks?: CustomBankConfig[] | null;
   created_at: string;
   updated_at: string;
@@ -87,6 +92,7 @@ export interface Appointment {
   start_time: string;       // HH:mm:ss
   end_time: string;         // HH:mm:ss
   travel_time_minutes: number;
+  service_mode?: ServiceMode;
   price: number;
   status: AppointmentStatus;
   whatsapp_notified: boolean;

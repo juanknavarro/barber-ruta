@@ -302,7 +302,7 @@ function BarberDashboardContent() {
     setConfirmModal({
       isOpen: true,
       title: '¿Cerrar Sesión?',
-      message: '¿Estás seguro de que deseas salir del Panel de Control de BarberRuta?',
+      message: `¿Estás seguro de que deseas salir del Panel de Control de ${barberConfig?.business_name || 'BarberRuta'}?`,
       confirmText: 'Cerrar Sesión',
       variant: 'danger',
       onConfirm: async () => {
@@ -708,8 +708,11 @@ function BarberDashboardContent() {
       const hasPhone = app.client.phone && !app.client.phone.startsWith('ESP-') && app.client.phone.replace(/\D/g, '').length >= 7;
       if (hasPhone) {
         const trackingUrl = `${baseUrl}/track/${app.tracking_token}`;
+        const isLocal = app.service_mode === 'local';
         const msg = encodeURIComponent(
-          `¡Hola ${app.client.full_name}! Ya estoy alistando y desinfectando mis herramientas para ir a tu domicilio. Puedes ver el estado en vivo aquí: ${trackingUrl}`
+          isLocal
+            ? `¡Hola ${app.client.full_name}! Ya estoy alistando y desinfectando mis herramientas para tu cita en el local. Puedes ver el estado aquí: ${trackingUrl}`
+            : `¡Hola ${app.client.full_name}! Ya estoy alistando y desinfectando mis herramientas para ir a tu domicilio. Puedes ver el estado en vivo aquí: ${trackingUrl}`
         );
         window.open(`https://wa.me/57${app.client.phone.slice(-10)}?text=${msg}`, '_blank');
       }
@@ -718,11 +721,12 @@ function BarberDashboardContent() {
 
   const handleActionEnCamino = async (app: AppointmentWithDetails) => {
     setActionLoadingId(app.id);
+    const isLocal = app.service_mode === 'local';
 
-    // Get current GPS position or fallback
+    // Get current GPS position or fallback (only needed for domicilio)
     let coords: { lat: number; lng: number } | undefined = undefined;
 
-    if (navigator.geolocation) {
+    if (!isLocal && navigator.geolocation) {
       try {
         const pos = await new Promise<GeolocationPosition>((resolve, reject) => {
           navigator.geolocation.getCurrentPosition(resolve, reject, { timeout: 6000 });
@@ -745,7 +749,9 @@ function BarberDashboardContent() {
       if (hasPhone) {
         const trackingUrl = `${baseUrl}/track/${app.tracking_token}`;
         const msg = encodeURIComponent(
-          `¡Voy en camino a tu ubicación! 🛵 Llego en aprox. ${formatTravelTime(app.travel_time_minutes)}. Sigue mi recorrido aquí: ${trackingUrl}`
+          isLocal
+            ? `¡Hola ${app.client.full_name}! Ya estamos listos esperándote en nuestro local (${barberConfig?.base_address || 'Sede Principal'}). 💈 Ver detalles: ${trackingUrl}`
+            : `¡Voy en camino a tu ubicación! 🛵 Llego en aprox. ${formatTravelTime(app.travel_time_minutes)}. Sigue mi recorrido aquí: ${trackingUrl}`
         );
         window.open(`https://wa.me/57${app.client.phone.slice(-10)}?text=${msg}`, '_blank');
       }
@@ -764,8 +770,11 @@ function BarberDashboardContent() {
 
       const hasPhone = app.client.phone && !app.client.phone.startsWith('ESP-') && app.client.phone.replace(/\D/g, '').length >= 7;
       if (hasPhone) {
+        const isLocal = app.service_mode === 'local';
         const msg = encodeURIComponent(
-          `¡Hola ${app.client.full_name}! Ya estoy afuera de tu domicilio. 📍`
+          isLocal
+            ? `¡Hola ${app.client.full_name}! Ya iniciamos tu atención en el local. ✂️`
+            : `¡Hola ${app.client.full_name}! Ya estoy afuera de tu domicilio. 📍`
         );
         window.open(`https://wa.me/57${app.client.phone.slice(-10)}?text=${msg}`, '_blank');
       }
@@ -1067,7 +1076,8 @@ function BarberDashboardContent() {
     if (modal.customReason.trim()) {
       reasonText += ` (${modal.customReason.trim()})`;
     }
-    return `¡Hola ${clientName}! Te escribe tu barbero de BarberRuta 🛵. Debido a ${reasonText}, tendré un retraso estimado de aprox. ${mins} minutos para tu cita de las ${time}. ¡Ya voy en camino y te mantengo al tanto! Gracias por tu paciencia y comprensión.`;
+    const businessName = barberConfig?.business_name || 'BarberRuta';
+    return `¡Hola ${clientName}! Te escribe tu barbero de ${businessName} 💈. Debido a ${reasonText}, tendré un retraso estimado de aprox. ${mins} minutos para tu cita de las ${time}. ¡Te mantengo al tanto! Gracias por tu paciencia y comprensión.`;
   };
 
   const handleOpenDelayModal = (app: AppointmentWithDetails) => {
@@ -1161,8 +1171,9 @@ function BarberDashboardContent() {
 
     if (success) {
       if (rescheduleModal.notifyWhatsapp) {
+        const businessName = barberConfig?.business_name || 'BarberRuta';
         const msg = encodeURIComponent(
-          `¡Hola ${app.client.full_name}! Tu cita con BarberRuta ha sido reprogramada con éxito para el día ${newDate} a las ${newTime.slice(0, 5)}. ¡Te esperamos!`
+          `¡Hola ${app.client.full_name}! Tu cita con ${businessName} ha sido reprogramada con éxito para el día ${newDate} a las ${newTime.slice(0, 5)}. ¡Te esperamos!`
         );
         window.open(`https://wa.me/57${app.client.phone.slice(-10)}?text=${msg}`, '_blank');
       }
@@ -1217,23 +1228,24 @@ function BarberDashboardContent() {
   // --- Handlers for Tab 5: Ajustes ---
   const handleSaveConfig = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!barberConfig?.id) return;
     setIsSavingConfig(true);
     setConfigSuccessMsg(null);
 
-    const res = await updateBarberConfig(barberConfig.id, configForm);
+    const res = await updateBarberConfig(barberConfig?.id || 'default', configForm);
     setIsSavingConfig(false);
 
     if (res.success && res.data) {
       setBarberConfig(res.data);
+      setConfigForm(res.data);
       setConfigSuccessMsg('✓ ¡Configuración operativa guardada en Supabase!');
       setTimeout(() => setConfigSuccessMsg(null), 3500);
+    } else {
+      showToast('Error al guardar ajustes', res.error || 'No se pudo actualizar la configuración.', 'error');
     }
   };
 
   const handleSaveBaseLocation = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if (!barberConfig?.id) return;
     setIsSavingBaseLocation(true);
     setBaseLocationSuccess(null);
 
@@ -1241,7 +1253,7 @@ function BarberDashboardContent() {
     const baseLat = Number(configForm.base_lat ?? 8.7509);
     const baseLng = Number(configForm.base_lng ?? -75.8814);
 
-    const res = await updateBarberConfig(barberConfig.id, {
+    const res = await updateBarberConfig(barberConfig?.id || 'default', {
       base_address: baseAddress,
       base_lat: baseLat,
       base_lng: baseLng,
@@ -1252,6 +1264,7 @@ function BarberDashboardContent() {
       setBarberConfig(res.data);
       setConfigForm((prev) => ({
         ...prev,
+        id: res.data!.id,
         base_address: res.data!.base_address,
         base_lat: res.data!.base_lat,
         base_lng: res.data!.base_lng,
@@ -1262,6 +1275,8 @@ function BarberDashboardContent() {
         setBaseLocationSaved(false);
         setBaseLocationSuccess(null);
       }, 3000);
+    } else {
+      showToast('Error al guardar ubicación', res.error || 'No se pudo guardar la ubicación base.', 'error');
     }
   };
 
@@ -1462,10 +1477,19 @@ function BarberDashboardContent() {
             <span className="w-7 h-7 rounded-xl bg-amber-500/20 text-amber-400 font-extrabold text-xs flex items-center justify-center border border-amber-500/30">
               #{stopIndex + 1}
             </span>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <span className="text-base font-extrabold text-white">
                 {app.start_time.slice(0, 5)} - {app.end_time.slice(0, 5)}
               </span>
+              {app.service_mode === 'local' ? (
+                <span className="px-2 py-0.5 rounded-lg bg-amber-500/15 text-amber-400 border border-amber-500/30 text-[11px] font-bold flex items-center gap-1">
+                  💈 En Local
+                </span>
+              ) : (
+                <span className="px-2 py-0.5 rounded-lg bg-blue-500/15 text-blue-300 border border-blue-500/30 text-[11px] font-bold flex items-center gap-1">
+                  🛵 Domicilio
+                </span>
+              )}
               {hasFamilyServices ? (
                 <span className="px-2.5 py-0.5 rounded-lg bg-blue-500/15 text-blue-300 border border-blue-500/30 text-[11px] font-bold flex items-center gap-1">
                   <Users className="w-3 h-3 text-blue-400" />
@@ -1654,15 +1678,22 @@ function BarberDashboardContent() {
 
         {/* Botón Único de Navegación para la Parada */}
         <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-neutral-800/60">
-          <a
-            href={googleMapsUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="px-3.5 py-2 rounded-xl bg-neutral-950 border border-neutral-800 hover:border-amber-500/50 text-xs font-semibold text-amber-400 flex items-center gap-1.5 transition"
-          >
-            <Compass className="w-3.5 h-3.5" />
-            Ir a este Domicilio (Maps/Waze)
-          </a>
+          {app.service_mode === 'local' ? (
+            <span className="px-3 py-1.5 rounded-xl bg-amber-500/10 border border-amber-500/20 text-xs font-semibold text-amber-400 flex items-center gap-1.5">
+              <MapPin className="w-3.5 h-3.5" />
+              Cita presencial en el local
+            </span>
+          ) : (
+            <a
+              href={googleMapsUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-3.5 py-2 rounded-xl bg-neutral-950 border border-neutral-800 hover:border-amber-500/50 text-xs font-semibold text-amber-400 flex items-center gap-1.5 transition"
+            >
+              <Compass className="w-3.5 h-3.5" />
+              Ir a este Domicilio (Maps/Waze)
+            </a>
+          )}
 
           <Link
             href={`/track/${app.tracking_token}`}
@@ -1758,8 +1789,8 @@ function BarberDashboardContent() {
                     : 'bg-neutral-800 hover:bg-neutral-700 text-blue-300'
                 }`}
               >
-                <Navigation className="w-3.5 h-3.5" />
-                🛵 En Camino
+                <Navigation className="w-3.5 h-3.5 shrink-0" />
+                <span>{app.service_mode === 'local' ? '💈 Listo / Esperando en local' : '🛵 En Camino'}</span>
               </button>
 
               <button
@@ -1820,7 +1851,7 @@ function BarberDashboardContent() {
             </Link>
             <div>
               <h1 className="text-base sm:text-lg font-bold tracking-tight text-white flex items-center gap-2">
-                BarberRuta <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/20 font-semibold">Panel Barbero</span>
+                {barberConfig?.business_name || 'BarberRuta'} <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/20 font-semibold">Panel Barbero</span>
               </h1>
               <p className="text-[10px] text-neutral-400">Rutas en moto, estados y finanzas</p>
             </div>
@@ -2742,6 +2773,61 @@ function BarberDashboardContent() {
                     />
                   </div>
 
+                  {/* Modalidad de Operación (Domicilio / Local / Híbrido) */}
+                  <div className="sm:col-span-2 space-y-2 pt-1">
+                    <label className="block text-xs font-semibold text-neutral-300">
+                      Modalidad de Operación
+                    </label>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      {[
+                        {
+                          id: 'domicilio' as const,
+                          icon: '🛵',
+                          title: 'Solo Domicilio',
+                          desc: 'Todo el agendamiento pide dirección y ruta OSRM',
+                        },
+                        {
+                          id: 'local' as const,
+                          icon: '💈',
+                          title: 'Solo Local Fijo',
+                          desc: 'Sin mapa para el cliente; atiende en tu sede',
+                        },
+                        {
+                          id: 'hibrido' as const,
+                          icon: '🔀',
+                          title: 'Híbrido (Ambos)',
+                          desc: 'El cliente elige Domicilio o Local al agendar',
+                        },
+                      ].map((opt) => {
+                        const activeMode = configForm.operation_mode || 'domicilio';
+                        const isSelected = activeMode === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => setConfigForm({ ...configForm, operation_mode: opt.id })}
+                            className={`p-3 rounded-2xl border text-left transition flex flex-col gap-1 cursor-pointer ${
+                              isSelected
+                                ? 'bg-amber-500/15 border-amber-500 ring-1 ring-amber-500'
+                                : 'bg-neutral-950 border-neutral-800 hover:border-neutral-700'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between">
+                              <span className="text-base">{opt.icon}</span>
+                              {isSelected && <span className="w-2 h-2 rounded-full bg-amber-400" />}
+                            </div>
+                            <span className={`text-xs font-bold ${isSelected ? 'text-amber-400' : 'text-white'}`}>
+                              {opt.title}
+                            </span>
+                            <span className="text-[11px] text-neutral-400 leading-snug">
+                              {opt.desc}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
                   {/* Colchón de tiempo entre citas */}
                   <div className="sm:col-span-2">
                     <label className="block text-xs font-semibold text-neutral-300 mb-1.5">
@@ -3256,6 +3342,8 @@ function BarberDashboardContent() {
         onClose={() => setIsWalkInModalOpen(false)}
         services={allServices}
         availableBanks={availableBanks}
+        operationMode={barberConfig?.operation_mode || 'domicilio'}
+        barberConfig={barberConfig}
         onSuccess={handleWalkInSuccess}
       />
 

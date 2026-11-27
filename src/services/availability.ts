@@ -1,6 +1,6 @@
 import { supabase } from '@/lib/supabase/client';
 import { calculateTravelTime } from './routing';
-import { BarberConfig } from '@/types/database';
+import { BarberConfig, ServiceMode } from '@/types/database';
 
 export interface AvailableSlot {
   time: string; // "09:00"
@@ -11,6 +11,7 @@ interface AppointmentWithClientLoc {
   id: string;
   start_time: string;
   end_time: string;
+  service_mode?: ServiceMode;
   clients: {
     lat: number;
     lng: number;
@@ -41,6 +42,7 @@ const DEFAULT_CONFIG: BarberConfig = {
   work_start_time: '08:00:00',
   work_end_time: '19:00:00',
   buffer_minutes: 15,
+  operation_mode: 'domicilio',
   created_at: new Date().toISOString(),
   updated_at: new Date().toISOString(),
 };
@@ -76,6 +78,7 @@ export async function getAvailableSlots(
         start_time,
         end_time,
         status,
+        service_mode,
         clients:client_id (
           lat,
           lng
@@ -159,9 +162,13 @@ export async function getAvailableSlots(
           continue; // Barber cannot arrive from base in time
         }
       } else {
-        // Origin is the client of the previous appointment
-        const prevLat = prevApp.clients?.lat ?? config.base_lat;
-        const prevLng = prevApp.clients?.lng ?? config.base_lng;
+        // Origin is the shop if previous appointment was 'local', otherwise the previous client's home
+        const prevLat = prevApp.service_mode === 'local'
+          ? config.base_lat
+          : (prevApp.clients?.lat ?? config.base_lat);
+        const prevLng = prevApp.service_mode === 'local'
+          ? config.base_lng
+          : (prevApp.clients?.lng ?? config.base_lng);
         const prevEndMin = parseTimeToMinutes(prevApp.end_time);
 
         const routeFromPrev = await calculateTravelTime(
@@ -175,14 +182,18 @@ export async function getAvailableSlots(
         const earliestArrival = prevEndMin + bufferMin + routeFromPrev.durationMinutes;
 
         if (slotStart < earliestArrival) {
-          continue; // Barber doesn't have time to travel from previous client
+          continue; // Barber doesn't have time to travel from previous stop
         }
       }
 
       // B) EVALUATE SUBSEQUENT APPOINTMENT
       if (nextApp) {
-        const nextLat = nextApp.clients?.lat ?? config.base_lat;
-        const nextLng = nextApp.clients?.lng ?? config.base_lng;
+        const nextLat = nextApp.service_mode === 'local'
+          ? config.base_lat
+          : (nextApp.clients?.lat ?? config.base_lat);
+        const nextLng = nextApp.service_mode === 'local'
+          ? config.base_lng
+          : (nextApp.clients?.lng ?? config.base_lng);
         const nextStartMin = parseTimeToMinutes(nextApp.start_time);
 
         const routeToNext = await calculateTravelTime(

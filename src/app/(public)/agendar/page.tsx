@@ -18,9 +18,10 @@ import {
   Info,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase/client';
-import { Service } from '@/types/database';
+import { Service, BarberConfig, ServiceMode } from '@/types/database';
 import { findClientByPhone, createAppointment, normalizePhone } from '@/services/booking';
 import { getAvailableSlots, AvailableSlot } from '@/services/availability';
+import { getBarberConfig } from '@/services/settings';
 import { formatCOP, formatTravelTime } from '@/lib/utils';
 import DynamicLocationPicker from '@/components/maps/DynamicLocationPicker';
 
@@ -153,6 +154,8 @@ export default function AgendarCitaPage() {
   };
 
   // UI / Logic states
+  const [barberConfig, setBarberConfig] = useState<BarberConfig | null>(null);
+  const [serviceMode, setServiceMode] = useState<ServiceMode>('domicilio');
   const [services, setServices] = useState<Service[]>(FALLBACK_SERVICES);
   const [isSearchingClient, setIsSearchingClient] = useState(false);
   const [isReturningClient, setIsReturningClient] = useState(false);
@@ -179,11 +182,24 @@ export default function AgendarCitaPage() {
     time: string;
     price: number;
     address: string;
+    serviceMode: ServiceMode;
   } | null>(null);
 
-  // 1. Fetch available services
+  // 1. Fetch barber config (operation_mode) and available services
   useEffect(() => {
-    async function loadServices() {
+    async function loadInitialData() {
+      try {
+        const cfg = await getBarberConfig();
+        setBarberConfig(cfg);
+        if (cfg.operation_mode === 'local') {
+          setServiceMode('local');
+        } else {
+          setServiceMode('domicilio');
+        }
+      } catch (err) {
+        console.warn('Using fallback config:', err);
+      }
+
       try {
         const { data, error } = await supabase
           .from('services')
@@ -202,7 +218,7 @@ export default function AgendarCitaPage() {
         setSelectedService(FALLBACK_SERVICES[0]);
       }
     }
-    loadServices();
+    loadInitialData();
   }, []);
 
   // 2. Auto-recognition by phone when 10 digits are reached
@@ -233,15 +249,18 @@ export default function AgendarCitaPage() {
     }
   }, [phone]);
 
-  // 3. Re-calculate available slots whenever date, service duration, or location change
+  const effectiveLat = serviceMode === 'local' && barberConfig ? barberConfig.base_lat : lat;
+  const effectiveLng = serviceMode === 'local' && barberConfig ? barberConfig.base_lng : lng;
+
+  // 3. Re-calculate available slots whenever date, service duration, mode, or location change
   useEffect(() => {
-    if (!selectedService || !appointmentDate || !lat || !lng) return;
+    if (!selectedService || !appointmentDate || !effectiveLat || !effectiveLng) return;
 
     let isCancelled = false;
     setIsLoadingSlots(true);
     setSelectedSlot(null);
 
-    getAvailableSlots(appointmentDate, selectedService.duration_minutes, lat, lng)
+    getAvailableSlots(appointmentDate, selectedService.duration_minutes, effectiveLat, effectiveLng)
       .then((slots) => {
         if (!isCancelled) {
           setAvailableSlots(slots);
@@ -262,7 +281,7 @@ export default function AgendarCitaPage() {
     return () => {
       isCancelled = true;
     };
-  }, [appointmentDate, selectedService?.id, selectedService?.duration_minutes, lat, lng]);
+  }, [appointmentDate, selectedService?.id, selectedService?.duration_minutes, effectiveLat, effectiveLng, serviceMode]);
 
   // Handle Location Picker Changes
   const handleLocationChange = (newLat: number, newLng: number) => {
@@ -283,7 +302,7 @@ export default function AgendarCitaPage() {
       setBookingError('Por favor ingresa tu nombre completo.');
       return;
     }
-    if (!addressText.trim()) {
+    if (serviceMode === 'domicilio' && !addressText.trim()) {
       setBookingError('Por favor indica tu dirección de domicilio.');
       return;
     }
@@ -297,20 +316,25 @@ export default function AgendarCitaPage() {
     }
 
     setIsSubmitting(true);
+    const resolvedAddress =
+      serviceMode === 'local'
+        ? barberConfig?.base_address || 'En el local'
+        : addressText;
 
     try {
       const result = await createAppointment({
         phone,
         fullName,
-        addressText,
-        addressReference,
-        lat,
-        lng,
+        addressText: resolvedAddress,
+        addressReference: serviceMode === 'local' ? 'Cita en el local' : addressReference,
+        lat: effectiveLat,
+        lng: effectiveLng,
         serviceId: selectedService.id,
         appointmentDate,
         startTime: selectedSlot.time,
         serviceDuration: selectedService.duration_minutes,
         price: selectedService.price,
+        serviceMode,
         notes,
       });
 
@@ -324,7 +348,8 @@ export default function AgendarCitaPage() {
           date: appointmentDate,
           time: selectedSlot.time,
           price: selectedService.price,
-          address: addressText,
+          address: resolvedAddress,
+          serviceMode,
         });
       } else {
         setBookingError(result.error || 'No se pudo agendar la cita. Inténtalo de nuevo.');
@@ -343,17 +368,21 @@ export default function AgendarCitaPage() {
       ? `${window.location.origin}/track/${confirmedBooking.trackingToken}`
       : `/track/${confirmedBooking.trackingToken}`;
 
+    const businessName = barberConfig?.business_name || 'BarberRuta';
+    const rawBarberPhone = (barberConfig?.phone || '573001234567').replace(/\D/g, '');
+    const barberWaPhone = rawBarberPhone.startsWith('57') ? rawBarberPhone : `57${rawBarberPhone}`;
+
     const whatsappMessage = encodeURIComponent(
-      `¡Hola! Acabo de agendar una cita a domicilio con BarberRuta 💈\n\n` +
+      `¡Hola! Acabo de agendar una cita ${confirmedBooking.serviceMode === 'local' ? 'en el local' : 'a domicilio'} con ${businessName} 💈\n\n` +
       `👤 Cliente: ${confirmedBooking.clientName}\n` +
       `✂️ Servicio: ${confirmedBooking.serviceName}\n` +
       `📅 Fecha: ${confirmedBooking.date} a las ${confirmedBooking.time}\n` +
-      `📍 Dirección: ${confirmedBooking.address}\n` +
+      `📍 ${confirmedBooking.serviceMode === 'local' ? 'Lugar (Local)' : 'Dirección'}: ${confirmedBooking.address}\n` +
       `💰 Total: ${formatCOP(confirmedBooking.price)}\n\n` +
-      `🛵 Seguimiento en vivo:\n${trackingUrl}`
+      `🔗 Seguimiento de cita:\n${trackingUrl}`
     );
 
-    const whatsappUrl = `https://wa.me/573001234567?text=${whatsappMessage}`;
+    const whatsappUrl = `https://wa.me/${barberWaPhone}?text=${whatsappMessage}`;
 
     return (
       <div className="min-h-screen bg-neutral-950 text-neutral-100 py-12 px-4 sm:px-6 flex items-center justify-center">
@@ -446,14 +475,65 @@ export default function AgendarCitaPage() {
             ✂️
           </Link>
           <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
-            Agenda tu Barbero a Domicilio
+            {barberConfig?.operation_mode === 'local'
+              ? `Agenda en ${barberConfig.business_name || 'la Barbería'}`
+              : barberConfig?.operation_mode === 'hibrido'
+              ? `Agenda tu Cita — ${barberConfig.business_name || 'Barbería'}`
+              : 'Agenda tu Barbero a Domicilio'}
           </h1>
           <p className="text-xs sm:text-sm text-neutral-400">
-            Sin contraseñas. Reconocimiento rápido por tu WhatsApp y cálculo inteligente de viaje en moto.
+            {barberConfig?.operation_mode === 'local'
+              ? 'Sin contraseñas. Reconocimiento rápido por tu WhatsApp y reserva directa en nuestro local.'
+              : 'Sin contraseñas. Reconocimiento rápido por tu WhatsApp y cálculo inteligente de viaje en moto.'}
           </p>
         </div>
 
         <form onSubmit={handleBookingSubmit} className="space-y-6">
+          {/* SELECTOR DE MODALIDAD EN MODO HÍBRIDO */}
+          {barberConfig?.operation_mode === 'hibrido' && (
+            <div className="bg-neutral-900/90 border border-neutral-800 rounded-3xl p-5 sm:p-6 space-y-3 shadow-xl backdrop-blur">
+              <label className="text-sm font-bold text-white block">
+                ¿Dónde deseas tu servicio?
+              </label>
+              <div className="grid grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  onClick={() => setServiceMode('local')}
+                  className={`p-3.5 rounded-2xl border text-left transition flex flex-col gap-1 cursor-pointer ${
+                    serviceMode === 'local'
+                      ? 'border-amber-500 bg-amber-500/15 shadow-lg shadow-amber-500/10'
+                      : 'border-neutral-800 bg-neutral-950/70 hover:border-neutral-700'
+                  }`}
+                >
+                  <span className="text-lg">💈</span>
+                  <span className={`text-xs sm:text-sm font-bold ${serviceMode === 'local' ? 'text-amber-400' : 'text-white'}`}>
+                    En el Local
+                  </span>
+                  <span className="text-[11px] text-neutral-400">
+                    Te atendemos en nuestra sede
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setServiceMode('domicilio')}
+                  className={`p-3.5 rounded-2xl border text-left transition flex flex-col gap-1 cursor-pointer ${
+                    serviceMode === 'domicilio'
+                      ? 'border-blue-500 bg-blue-500/15 shadow-lg shadow-blue-500/10'
+                      : 'border-neutral-800 bg-neutral-950/70 hover:border-neutral-700'
+                  }`}
+                >
+                  <span className="text-lg">🛵</span>
+                  <span className={`text-xs sm:text-sm font-bold ${serviceMode === 'domicilio' ? 'text-blue-400' : 'text-white'}`}>
+                    A Domicilio
+                  </span>
+                  <span className="text-[11px] text-neutral-400">
+                    Vamos en moto hasta tu casa
+                  </span>
+                </button>
+              </div>
+            </div>
+          )}
           {/* STEP 1: SMART PHONE & RECOGNITION */}
           <div className="bg-neutral-900/90 border border-neutral-800 rounded-3xl p-5 sm:p-6 space-y-4 shadow-xl backdrop-blur">
             <div className="flex items-center justify-between border-b border-neutral-800/80 pb-3">
@@ -514,63 +594,83 @@ export default function AgendarCitaPage() {
               />
             </div>
 
-            {/* Address Text and Reference */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-neutral-300 flex items-center gap-1.5">
-                  <MapPin className="w-3.5 h-3.5 text-neutral-400" />
-                  Dirección Escrita
-                </label>
-                <div className="relative">
-                  <input
-                    type="text"
-                    value={addressText}
-                    onChange={(e) => setAddressText(e.target.value)}
-                    placeholder="Calle 12 # 34-56"
-                    required
-                    className="w-full pl-4 pr-10 py-2.5 bg-neutral-950 border border-neutral-800 rounded-xl text-sm text-neutral-100 placeholder-neutral-600 focus:outline-none focus:border-amber-500 transition"
-                  />
-                  <div className="absolute inset-y-0 right-0 flex items-center pr-3 pointer-events-none text-amber-400/70" title="Sincronizada con el mapa">
-                    <MapPin className="w-4 h-4" />
-                  </div>
+            {/* Address & Map Picker (only in domicilio mode) or Local Shop Info */}
+            {serviceMode === 'local' ? (
+              <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 flex items-start gap-3">
+                <MapPin className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+                <div>
+                  <span className="text-xs font-bold text-amber-400 block">
+                    💈 Atención Presencial en el Local
+                  </span>
+                  <p className="text-xs text-neutral-200 font-medium mt-0.5">
+                    {barberConfig?.base_address || 'Sede Principal'}
+                  </p>
+                  <p className="text-[11px] text-neutral-400 mt-1">
+                    No necesitas ingresar tu dirección ni ubicar pin en el mapa.
+                  </p>
                 </div>
               </div>
+            ) : (
+              <>
+                {/* Address Text and Reference */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-medium text-neutral-300 flex items-center gap-1.5">
+                      <MapPin className="w-3.5 h-3.5 text-neutral-400" />
+                      Dirección Escrita
+                    </label>
+                    <div className="relative">
+                      <input
+                        type="text"
+                        value={addressText}
+                        onChange={(e) => setAddressText(e.target.value)}
+                        placeholder="Calle 12 # 34-56"
+                        required
+                        className="w-full pl-4 pr-10 py-2.5 bg-neutral-950 border border-neutral-800 rounded-xl text-sm text-neutral-100 placeholder-neutral-600 focus:outline-none focus:border-amber-500 transition"
+                      />
+                      <div className="absolute inset-y-0 right-0 flex items-center pr-3 pointer-events-none text-amber-400/70" title="Sincronizada con el mapa">
+                        <MapPin className="w-4 h-4" />
+                      </div>
+                    </div>
+                  </div>
 
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-neutral-300 flex items-center gap-1.5">
-                  <Info className="w-3.5 h-3.5 text-neutral-400" />
-                  Referencia de llegada
-                </label>
-                <input
-                  type="text"
-                  value={addressReference}
-                  onChange={(e) => setAddressReference(e.target.value)}
-                  placeholder="Apto 302, reja blanca"
-                  className="w-full px-4 py-2.5 bg-neutral-950 border border-neutral-800 rounded-xl text-sm text-neutral-100 placeholder-neutral-600 focus:outline-none focus:border-amber-500 transition"
-                />
-              </div>
-            </div>
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-medium text-neutral-300 flex items-center gap-1.5">
+                      <Info className="w-3.5 h-3.5 text-neutral-400" />
+                      Referencia de llegada
+                    </label>
+                    <input
+                      type="text"
+                      value={addressReference}
+                      onChange={(e) => setAddressReference(e.target.value)}
+                      placeholder="Apto 302, reja blanca"
+                      className="w-full px-4 py-2.5 bg-neutral-950 border border-neutral-800 rounded-xl text-sm text-neutral-100 placeholder-neutral-600 focus:outline-none focus:border-amber-500 transition"
+                    />
+                  </div>
+                </div>
 
-            {/* Interactive Map Picker */}
-            <div className="space-y-2 pt-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-neutral-300 flex items-center gap-1.5">
-                  <Navigation className="w-3.5 h-3.5 text-amber-400" />
-                  Confirma el Pin de tu Casa en el Mapa
-                </span>
-                <span className="text-[11px] text-neutral-500">
-                  Para calcular los minutos exactos de moto
-                </span>
-              </div>
-              <DynamicLocationPicker
-                initialLat={lat}
-                initialLng={lng}
-                onChange={handleLocationChange}
-                currentAddress={addressText}
-                onAddressResolved={(addr) => setAddressText(addr)}
-                className="h-64 sm:h-72"
-              />
-            </div>
+                {/* Interactive Map Picker */}
+                <div className="space-y-2 pt-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-medium text-neutral-300 flex items-center gap-1.5">
+                      <Navigation className="w-3.5 h-3.5 text-amber-400" />
+                      Confirma el Pin de tu Casa en el Mapa
+                    </span>
+                    <span className="text-[11px] text-neutral-500">
+                      Para calcular los minutos exactos de moto
+                    </span>
+                  </div>
+                  <DynamicLocationPicker
+                    initialLat={lat}
+                    initialLng={lng}
+                    onChange={handleLocationChange}
+                    currentAddress={addressText}
+                    onAddressResolved={(addr) => setAddressText(addr)}
+                    className="h-64 sm:h-72"
+                  />
+                </div>
+              </>
+            )}
           </div>
 
           {/* STEP 2: SERVICE & DATE */}

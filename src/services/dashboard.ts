@@ -1,5 +1,5 @@
 import { supabase } from '@/lib/supabase/client';
-import { AppointmentStatus, AppointmentWithDetails, Client, PaymentMethod, TransferItem } from '@/types/database';
+import { AppointmentStatus, AppointmentWithDetails, Client, PaymentMethod, ServiceMode, TransferItem } from '@/types/database';
 
 export interface DayStats {
   total: number;
@@ -601,6 +601,7 @@ export interface CreateWalkInInput {
   price: number;
   durationMinutes: number;
   mode: 'en_sitio' | 'completada';
+  serviceMode?: ServiceMode;
   gpsCoords?: { lat: number; lng: number } | null;
   paymentDetails?: {
     payment_method: PaymentMethod;
@@ -655,19 +656,25 @@ export async function createWalkInAppointment(input: CreateWalkInInput): Promise
     const nowIso = new Date().toISOString();
     const { dateStr, startTime, endTime } = getLocalTimes(input.durationMinutes || 45);
 
-    // 1. Resolve coordinates
+    const effectiveServiceMode: ServiceMode = input.serviceMode || 'domicilio';
+
+    // 1. Resolve coordinates & address
     let lat = input.gpsCoords?.lat ?? 8.7509;
     let lng = input.gpsCoords?.lng ?? -75.8814;
+    let walkInAddress = effectiveServiceMode === 'local' ? 'Atención en el local / Walk-in' : 'Atención en sitio / Walk-in';
 
-    if (!input.gpsCoords) {
+    if (effectiveServiceMode === 'local' || !input.gpsCoords) {
       try {
         const { data: config } = await (supabase.from('barber_config') as any)
-          .select('base_lat, base_lng')
+          .select('base_address, base_lat, base_lng')
           .limit(1)
           .maybeSingle();
         if (config?.base_lat && config?.base_lng) {
           lat = Number(config.base_lat);
           lng = Number(config.base_lng);
+        }
+        if (effectiveServiceMode === 'local' && config?.base_address) {
+          walkInAddress = config.base_address;
         }
       } catch {
         // use fallback coordinates
@@ -702,7 +709,7 @@ export async function createWalkInAppointment(input: CreateWalkInInput): Promise
           .insert({
             phone: searchPhone,
             full_name: input.clientName.trim() || 'Cliente Espontáneo',
-            address_text: 'Atención en sitio / Walk-in',
+            address_text: walkInAddress,
             lat,
             lng,
             total_visits: 1,
@@ -724,7 +731,7 @@ export async function createWalkInAppointment(input: CreateWalkInInput): Promise
         .insert({
           phone: pseudoPhone,
           full_name: input.clientName.trim() || 'Cliente Espontáneo',
-          address_text: 'Atención en sitio / Walk-in',
+          address_text: walkInAddress,
           lat,
           lng,
           total_visits: 1,
@@ -752,6 +759,7 @@ export async function createWalkInAppointment(input: CreateWalkInInput): Promise
       start_time: startTime,
       end_time: endTime,
       travel_time_minutes: 0,
+      service_mode: effectiveServiceMode,
       price: input.price,
       status: isCompleted ? 'completada' : 'en_sitio',
       whatsapp_notified: false,
@@ -911,6 +919,7 @@ export async function createFamilyServiceAppointment(
       start_time: startTime,
       end_time: endTime,
       travel_time_minutes: 0,
+      service_mode: parentApp.service_mode || 'domicilio',
       price: input.price,
       status: isCompleted ? 'completada' : 'en_sitio',
       whatsapp_notified: false,

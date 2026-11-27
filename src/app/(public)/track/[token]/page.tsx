@@ -17,7 +17,7 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase/client';
-import { AppointmentStatus, BarberConfig } from '@/types/database';
+import { AppointmentStatus, BarberConfig, ServiceMode } from '@/types/database';
 import { formatCOP, formatTravelTime } from '@/lib/utils';
 import DynamicRouteTrackerMap from '@/components/maps/DynamicRouteTrackerMap';
 
@@ -28,6 +28,7 @@ interface TrackingData {
   start_time: string;
   end_time: string;
   travel_time_minutes: number;
+  service_mode?: ServiceMode;
   price: number;
   status: AppointmentStatus;
   barber_current_lat: number | null;
@@ -143,6 +144,7 @@ function TrackLiveView({
             start_time,
             end_time,
             travel_time_minutes,
+            service_mode,
             price,
             status,
             barber_current_lat,
@@ -258,6 +260,25 @@ function TrackLiveView({
     );
   }
 
+  const isLocalService = appointment.service_mode === 'local';
+  const stepLabels = isLocalService
+    ? {
+        ...STEP_LABELS,
+        en_camino: {
+          title: 'Listo en Local',
+          subtitle: 'Tu barbero te espera en el local',
+          icon: '💈',
+        },
+        en_sitio: {
+          title: 'En Atención',
+          subtitle: 'Ya estás en la barbería',
+          icon: '💺',
+        },
+      }
+    : STEP_LABELS;
+
+  const shopMapsUrl = `https://www.google.com/maps/search/?api=1&query=${barberConfig.base_lat},${barberConfig.base_lng}`;
+
   // Calculate coordinates for the tracker map
   const barberLat = appointment.barber_current_lat || barberConfig.base_lat;
   const barberLng = appointment.barber_current_lng || barberConfig.base_lng;
@@ -318,7 +339,7 @@ function TrackLiveView({
             <div className="py-2">
               <div className="grid grid-cols-5 gap-1.5 sm:gap-2 text-center">
                 {STEP_ORDER.map((stepKey, idx) => {
-                  const stepInfo = STEP_LABELS[stepKey];
+                  const stepInfo = stepLabels[stepKey];
                   const isPassed = currentStepIndex > idx;
                   const isCurrent = currentStepIndex === idx;
 
@@ -352,36 +373,68 @@ function TrackLiveView({
               <div className="mt-4 p-3 rounded-xl bg-neutral-950/70 border border-neutral-800 text-center text-xs">
                 <span className="text-neutral-400">Estado actual: </span>
                 <span className="font-bold text-amber-400">
-                  {STEP_LABELS[appointment.status]?.title || appointment.status}
+                  {stepLabels[appointment.status]?.title || appointment.status}
                 </span>
-                <span className="text-neutral-400"> — {STEP_LABELS[appointment.status]?.subtitle}</span>
+                <span className="text-neutral-400"> — {stepLabels[appointment.status]?.subtitle}</span>
               </div>
             </div>
           )}
         </div>
 
-        {/* Real Route Map */}
-        <div className="space-y-2">
-          <div className="flex items-center justify-between px-1">
-            <span className="text-xs font-semibold text-neutral-300 flex items-center gap-1.5">
-              <Navigation className="w-3.5 h-3.5 text-blue-400" />
-              Recorrido en Moto (OSRM + OpenStreetMap)
-            </span>
-            <span className="text-[11px] text-neutral-500 font-mono">
-              ~{formatTravelTime(appointment.travel_time_minutes)} tiempo estimado
-            </span>
-          </div>
+        {/* Real Route Map OR Local Barber Shop Card */}
+        {isLocalService ? (
+          <div className="bg-neutral-900/90 border border-amber-500/30 rounded-3xl p-6 shadow-xl space-y-4">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-amber-400 flex items-center gap-1.5 uppercase tracking-wider">
+                <MapPin className="w-4 h-4" />
+                Cita Presencial en el Local
+              </span>
+              <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-amber-500/10 border border-amber-500/20 text-amber-400 font-semibold">
+                💈 En Barbería
+              </span>
+            </div>
 
-          <DynamicRouteTrackerMap
-            barberLat={barberLat}
-            barberLng={barberLng}
-            clientLat={clientLat}
-            clientLng={clientLng}
-            status={appointment.status}
-            clientName={appointment.client.full_name}
-            className="h-72 sm:h-80"
-          />
-        </div>
+            <div className="p-4 rounded-2xl bg-neutral-950/80 border border-neutral-800 space-y-1.5">
+              <span className="text-[11px] text-neutral-500">Dirección de la Barbería</span>
+              <div className="text-sm font-bold text-white">{barberConfig.base_address}</div>
+              <p className="text-xs text-neutral-400">
+                Te esperamos puntual a la hora programada ({appointment.start_time.slice(0, 5)}).
+              </p>
+            </div>
+
+            <a
+              href={shopMapsUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="w-full py-3 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-neutral-950 font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition shadow-lg shadow-amber-500/20"
+            >
+              <Navigation className="w-4 h-4" />
+              Abrir Ubicación del Local en Google Maps
+            </a>
+          </div>
+        ) : (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between px-1">
+              <span className="text-xs font-semibold text-neutral-300 flex items-center gap-1.5">
+                <Navigation className="w-3.5 h-3.5 text-blue-400" />
+                Recorrido en Moto (OSRM + OpenStreetMap)
+              </span>
+              <span className="text-[11px] text-neutral-500 font-mono">
+                ~{formatTravelTime(appointment.travel_time_minutes)} tiempo estimado
+              </span>
+            </div>
+
+            <DynamicRouteTrackerMap
+              barberLat={barberLat}
+              barberLng={barberLng}
+              clientLat={clientLat}
+              clientLng={clientLng}
+              status={appointment.status}
+              clientName={appointment.client.full_name}
+              className="h-72 sm:h-80"
+            />
+          </div>
+        )}
 
         {/* Appointment Details Box */}
         <div className="bg-neutral-900/90 border border-neutral-800 rounded-3xl p-6 shadow-xl space-y-4">
@@ -414,10 +467,12 @@ function TrackLiveView({
             <div className="p-3.5 rounded-2xl bg-neutral-950/80 border border-neutral-800 space-y-1 sm:col-span-2">
               <span className="text-neutral-500 text-[11px] flex items-center gap-1">
                 <Home className="w-3.5 h-3.5 text-neutral-400" />
-                Dirección de Entrega
+                {isLocalService ? 'Ubicación del Local' : 'Dirección de Entrega'}
               </span>
-              <div className="font-semibold text-white">{appointment.client.address_text}</div>
-              {appointment.client.address_reference && (
+              <div className="font-semibold text-white">
+                {isLocalService ? barberConfig.base_address : appointment.client.address_text}
+              </div>
+              {!isLocalService && appointment.client.address_reference && (
                 <div className="text-neutral-400 text-[11px]">
                   Ref: {appointment.client.address_reference}
                 </div>
@@ -450,7 +505,9 @@ function TrackLiveView({
             </div>
             <div>
               <div className="text-sm font-bold text-white">{barberConfig.barber_name}</div>
-              <div className="text-xs text-neutral-400">Tu barbero a domicilio</div>
+              <div className="text-xs text-neutral-400">
+                {isLocalService ? barberConfig.business_name : 'Tu barbero a domicilio'}
+              </div>
               <div className="text-[11px] text-amber-400 font-mono">{barberConfig.phone}</div>
             </div>
           </div>

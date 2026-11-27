@@ -21,6 +21,7 @@ const DEFAULT_CONFIG: BarberConfig = {
   work_start_time: '08:00:00',
   work_end_time: '19:00:00',
   buffer_minutes: 15,
+  operation_mode: 'domicilio',
   custom_banks: DEFAULT_CUSTOM_BANKS,
   created_at: '2026-10-30T00:00:00.000Z',
   updated_at: '2026-10-30T00:00:00.000Z',
@@ -67,7 +68,7 @@ export async function getBarberConfig(): Promise<BarberConfig> {
 }
 
 /**
- * Updates the barber configuration (business name, barber name, phone, base address, hours, buffer, custom banks)
+ * Updates (or inserts if empty) the barber configuration
  */
 export async function updateBarberConfig(
   configId: string,
@@ -81,27 +82,87 @@ export async function updateBarberConfig(
       } catch {}
     }
 
-    let { data, error } = await (supabase.from('barber_config') as any)
-      .update(updates)
-      .eq('id', configId)
-      .select()
-      .single();
+    // Strip immutable/meta fields before sending to Supabase
+    const cleanUpdates: Record<string, any> = { ...updates };
+    delete cleanUpdates.id;
+    delete cleanUpdates.created_at;
+    delete cleanUpdates.updated_at;
 
-    if (error && error.message && (error.message.includes('custom_banks') || error.message.includes('schema cache') || error.message.includes('column'))) {
-      const retryUpdates = { ...updates };
-      delete (retryUpdates as any).custom_banks;
-      const retry = await (supabase.from('barber_config') as any)
-        .update(retryUpdates)
-        .eq('id', configId)
-        .select()
-        .single();
+    // Helper to log PostgREST errors clearly without triggering Next.js red overlay
+    const logWarn = (context: string, err: any) => {
+      console.warn(`[updateBarberConfig] ${context}:`, {
+        code: err?.code,
+        message: err?.message,
+        details: err?.details,
+        hint: err?.hint,
+      });
+    };
+
+    // Determine target row id (handle empty table or 'default' placeholder id)
+    let targetId: string | null = configId && configId !== 'default' ? configId : null;
+
+    if (!targetId) {
+      const { data: existingRow } = await (supabase.from('barber_config') as any)
+        .select('id')
+        .limit(1)
+        .maybeSingle();
+      if (existingRow?.id) {
+        targetId = existingRow.id;
+      }
+    }
+
+    const executeWrite = async (payload: Record<string, any>, rowId: string | null) => {
+      if (rowId) {
+        return await (supabase.from('barber_config') as any)
+          .update(payload)
+          .eq('id', rowId)
+          .select()
+          .maybeSingle();
+      } else {
+        const insertPayload = {
+          business_name: DEFAULT_CONFIG.business_name,
+          barber_name: DEFAULT_CONFIG.barber_name,
+          phone: DEFAULT_CONFIG.phone,
+          base_address: DEFAULT_CONFIG.base_address,
+          base_lat: DEFAULT_CONFIG.base_lat,
+          base_lng: DEFAULT_CONFIG.base_lng,
+          work_start_time: DEFAULT_CONFIG.work_start_time,
+          work_end_time: DEFAULT_CONFIG.work_end_time,
+          buffer_minutes: DEFAULT_CONFIG.buffer_minutes,
+          operation_mode: DEFAULT_CONFIG.operation_mode,
+          custom_banks: DEFAULT_CUSTOM_BANKS,
+          ...payload,
+        };
+        return await (supabase.from('barber_config') as any)
+          .insert(insertPayload)
+          .select()
+          .single();
+      }
+    };
+
+    let { data, error } = await executeWrite(cleanUpdates, targetId);
+
+    // If update affected 0 rows (row was deleted externally), fall back to insert
+    if (!error && !data && targetId) {
+      const insertRes = await executeWrite(cleanUpdates, null);
+      data = insertRes.data;
+      error = insertRes.error;
+    }
+
+    // Graceful retry if optional columns are missing in Supabase schema cache
+    if (error && error.message && (error.message.includes('custom_banks') || error.message.includes('operation_mode') || error.message.includes('schema cache') || error.message.includes('column'))) {
+      logWarn('Retrying without unsupported column', error);
+      const retryUpdates = { ...cleanUpdates };
+      if (error.message.includes('custom_banks')) delete retryUpdates.custom_banks;
+      if (error.message.includes('operation_mode')) delete retryUpdates.operation_mode;
+      const retry = await executeWrite(retryUpdates, targetId);
       data = retry.data;
       error = retry.error;
     }
 
-    if (error) {
-      console.error('[updateBarberConfig] Error:', error);
-      return { success: false, error: error.message };
+    if (error || !data) {
+      logWarn('Write failed', error || { message: 'No data returned from barber_config' });
+      return { success: false, error: error?.message || 'No se pudo guardar la configuración en Supabase.' };
     }
 
     const config = data as BarberConfig;
@@ -111,8 +172,13 @@ export async function updateBarberConfig(
 
     return { success: true, data: config };
   } catch (err: any) {
-    console.error('[updateBarberConfig] Exception:', err);
-    return { success: false, error: err.message || 'Error al guardar la configuración.' };
+    console.warn('[updateBarberConfig] Exception:', {
+      code: err?.code,
+      message: err?.message,
+      details: err?.details,
+      hint: err?.hint,
+    });
+    return { success: false, error: err?.message || 'Error al guardar la configuración.' };
   }
 }
 

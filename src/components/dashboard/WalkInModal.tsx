@@ -19,7 +19,7 @@ import {
   MapPin,
   Check,
 } from 'lucide-react';
-import { Service, PaymentMethod, TransferItem, AppointmentWithDetails } from '@/types/database';
+import { Service, PaymentMethod, TransferItem, AppointmentWithDetails, OperationMode, ServiceMode, BarberConfig } from '@/types/database';
 import { createWalkInAppointment, CreateWalkInInput } from '@/services/dashboard';
 import { formatCOP } from '@/lib/utils';
 
@@ -28,6 +28,8 @@ interface WalkInModalProps {
   onClose: () => void;
   services: Service[];
   availableBanks: { id: string; label: string }[];
+  operationMode?: OperationMode;
+  barberConfig?: BarberConfig | null;
   onSuccess: (appointment: AppointmentWithDetails, mode: 'en_sitio' | 'completada') => void;
 }
 
@@ -36,6 +38,8 @@ export default function WalkInModal({
   onClose,
   services,
   availableBanks,
+  operationMode = 'domicilio',
+  barberConfig,
   onSuccess,
 }: WalkInModalProps) {
   // Form fields
@@ -43,6 +47,7 @@ export default function WalkInModal({
   const [phone, setPhone] = useState('');
   const [selectedServiceId, setSelectedServiceId] = useState<string>('');
   const [mode, setMode] = useState<'en_sitio' | 'completada'>('en_sitio');
+  const [serviceMode, setServiceMode] = useState<ServiceMode>(operationMode === 'local' ? 'local' : 'domicilio');
 
   // Direct payment state (for mode === 'completada')
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('efectivo');
@@ -81,14 +86,19 @@ export default function WalkInModal({
       setErrorMessage(null);
       setMode('en_sitio');
       setPaymentMethod('efectivo');
+      const initialServiceMode: ServiceMode = operationMode === 'local' ? 'local' : 'domicilio';
+      setServiceMode(initialServiceMode);
 
       if (activeServices.length > 0) {
         setSelectedServiceId(activeServices[0].id);
         setCashAmount(Number(activeServices[0].price));
       }
 
-      // Try capturing GPS
-      if (navigator.geolocation) {
+      // Try capturing GPS only when not strictly local
+      if (initialServiceMode === 'local') {
+        setGpsCoords(null);
+        setGpsStatus('fallback');
+      } else if (navigator.geolocation) {
         setGpsStatus('searching');
         navigator.geolocation.getCurrentPosition(
           (pos) => {
@@ -202,7 +212,8 @@ export default function WalkInModal({
         price: servicePrice,
         durationMinutes: currentService.duration_minutes,
         mode,
-        gpsCoords,
+        serviceMode,
+        gpsCoords: serviceMode === 'local' ? null : gpsCoords,
       };
 
       if (mode === 'completada') {
@@ -270,13 +281,47 @@ export default function WalkInModal({
         {/* Modal Form Content */}
         <form onSubmit={handleSubmit} className="p-5 overflow-y-auto space-y-4 flex-1 scrollbar-thin">
           
-          {/* GPS Status Indicator */}
+          {/* Selector de Modalidad (Híbrido) o Indicador de Punto de Atención */}
+          {operationMode === 'hibrido' && (
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setServiceMode('local')}
+                className={`py-2 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                  serviceMode === 'local'
+                    ? 'bg-amber-500/15 border-amber-500 text-amber-400'
+                    : 'bg-neutral-950/60 border-neutral-800 text-neutral-400 hover:border-neutral-700'
+                }`}
+              >
+                <span>💈</span>
+                <span>En el Local</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setServiceMode('domicilio')}
+                className={`py-2 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                  serviceMode === 'domicilio'
+                    ? 'bg-blue-500/15 border-blue-500 text-blue-400'
+                    : 'bg-neutral-950/60 border-neutral-800 text-neutral-400 hover:border-neutral-700'
+                }`}
+              >
+                <span>🛵</span>
+                <span>A Domicilio</span>
+              </button>
+            </div>
+          )}
+
+          {/* GPS Status Indicator / Local Indicator */}
           <div className="flex items-center justify-between text-[11px] px-3 py-1.5 rounded-xl bg-neutral-950/60 border border-neutral-800">
             <div className="flex items-center gap-1.5 text-neutral-400">
               <MapPin className="w-3.5 h-3.5 text-amber-400" />
               <span>Punto de Atención:</span>
             </div>
-            {gpsStatus === 'found' ? (
+            {serviceMode === 'local' ? (
+              <span className="text-amber-400 font-semibold truncate max-w-[200px]">
+                💈 En el Local ({barberConfig?.base_address || 'Sede Principal'})
+              </span>
+            ) : gpsStatus === 'found' ? (
               <span className="text-emerald-400 font-semibold flex items-center gap-1">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
                 Ubicación GPS capturada
@@ -284,7 +329,7 @@ export default function WalkInModal({
             ) : gpsStatus === 'searching' ? (
               <span className="text-amber-400/80 animate-pulse">Obteniendo coordenadas...</span>
             ) : (
-              <span className="text-neutral-400">Ubicación Base (Montería)</span>
+              <span className="text-neutral-400">Ubicación Base</span>
             )}
           </div>
 
