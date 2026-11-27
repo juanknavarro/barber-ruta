@@ -23,14 +23,17 @@ export async function POST(request: NextRequest) {
       email: result.admin.email,
       fullName: result.admin.fullName,
       role: result.admin.role,
+      slug: result.admin.slug || null,
       issuedAt: Date.now(),
     };
 
+    const redirectTo = result.admin.role === 'superadmin' ? '/superadmin' : '/dashboard';
     const sessionToken = Buffer.from(JSON.stringify(sessionData)).toString('base64');
 
     const response = NextResponse.json({
       success: true,
       admin: result.admin,
+      redirectTo,
     });
 
     // Set secure HTTP-only cookie (7 days duration)

@@ -26,6 +26,7 @@ export interface CreateBookingInput {
   serviceDuration: number; // minutes
   price: number;           // COP
   serviceMode?: ServiceMode;
+  barberId?: string | null;
   notes?: string;
 }
 
@@ -68,19 +69,27 @@ function addMinutesToTime(timeStr: string, minutesToAdd: number): string {
 /**
  * Searches the clients table by phone number for quick auto-recognition.
  */
-export async function findClientByPhone(phone: string): Promise<ClientProfile | null> {
+export async function findClientByPhone(
+  phone: string,
+  barberId?: string | null
+): Promise<ClientProfile | null> {
   const cleanPhone = normalizePhone(phone);
   if (!cleanPhone || cleanPhone.length < 10) {
     return null;
   }
 
   try {
-    const { data, error } = await supabase
+    const validBarberId = barberId && barberId !== 'default-admin-01' ? barberId : null;
+    let query = supabase
       .from('clients')
       .select('id, phone, full_name, address_text, address_reference, lat, lng, total_visits')
-      .or(`phone.eq.${cleanPhone},phone.eq.+57${cleanPhone}`)
-      .limit(1)
-      .maybeSingle();
+      .or(`phone.eq.${cleanPhone},phone.eq.+57${cleanPhone}`);
+
+    if (validBarberId) {
+      query = query.eq('barber_id', validBarberId);
+    }
+
+    const { data, error } = await query.limit(1).maybeSingle();
 
     if (error) {
       console.warn('[findClientByPhone] Supabase query error:', error.message);
@@ -107,17 +116,21 @@ export async function createAppointment(input: CreateBookingInput): Promise<Book
     }
 
     const effectiveServiceMode: ServiceMode = input.serviceMode || 'domicilio';
+    const validBarberId =
+      input.barberId && input.barberId !== 'default-admin-01' ? input.barberId : null;
 
     // Fetch barber base location upfront (needed for 'local' mode and origin fallback)
     let barberBaseAddress = 'Local Principal';
     let barberBaseLat = 8.7509;
     let barberBaseLng = -75.8814;
 
-    const { data: configData } = await supabase
+    let configQuery = supabase
       .from('barber_config')
-      .select('base_address, base_lat, base_lng')
-      .limit(1)
-      .maybeSingle();
+      .select('base_address, base_lat, base_lng');
+    if (validBarberId) {
+      configQuery = configQuery.eq('barber_id', validBarberId);
+    }
+    const { data: configData } = await configQuery.limit(1).maybeSingle();
 
     if (configData) {
       const cfg = configData as BarberConfig;
@@ -129,8 +142,8 @@ export async function createAppointment(input: CreateBookingInput): Promise<Book
     const destLat = effectiveServiceMode === 'local' ? barberBaseLat : input.lat;
     const destLng = effectiveServiceMode === 'local' ? barberBaseLng : input.lng;
 
-    // 1. Check or Upsert Client
-    const existingClient = await findClientByPhone(cleanPhone);
+    // 1. Check or Upsert Client (scoped to barber_id when present)
+    const existingClient = await findClientByPhone(cleanPhone, validBarberId);
     let clientId: string;
     let savedClient: Client;
 
@@ -161,24 +174,29 @@ export async function createAppointment(input: CreateBookingInput): Promise<Book
       savedClient = (updatedClient as Client) || existingClient;
     } else {
       // Insert new client (use barber base location if 'local' mode)
+      const clientInsertPayload: Record<string, any> = {
+        phone: cleanPhone,
+        full_name: input.fullName,
+        address_text:
+          effectiveServiceMode === 'local'
+            ? input.addressText.trim() || barberBaseAddress
+            : input.addressText,
+        address_reference:
+          effectiveServiceMode === 'local'
+            ? input.addressReference || 'Atención en local'
+            : input.addressReference || null,
+        lat: destLat,
+        lng: destLng,
+        total_visits: 0,
+        no_shows: 0,
+      };
+      if (validBarberId) {
+        clientInsertPayload.barber_id = validBarberId;
+      }
+
       const { data: newClient, error: insertErr } = await (supabase
         .from('clients') as any)
-        .insert({
-          phone: cleanPhone,
-          full_name: input.fullName,
-          address_text:
-            effectiveServiceMode === 'local'
-              ? input.addressText.trim() || barberBaseAddress
-              : input.addressText,
-          address_reference:
-            effectiveServiceMode === 'local'
-              ? input.addressReference || 'Atención en local'
-              : input.addressReference || null,
-          lat: destLat,
-          lng: destLng,
-          total_visits: 0,
-          no_shows: 0,
-        })
+        .insert(clientInsertPayload)
         .select()
         .single();
 
@@ -191,7 +209,7 @@ export async function createAppointment(input: CreateBookingInput): Promise<Book
     }
 
     // 2. Determine previous location on that date to compute real motorcycle travel time
-    const { data: priorAppointments } = await supabase
+    let priorQuery = supabase
       .from('appointments')
       .select(`
         id,
@@ -202,7 +220,13 @@ export async function createAppointment(input: CreateBookingInput): Promise<Book
       .eq('appointment_date', input.appointmentDate)
       .lte('end_time', `${input.startTime}:00`)
       .neq('status', 'cancelada')
-      .neq('status', 'no_asistio')
+      .neq('status', 'no_asistio');
+
+    if (validBarberId) {
+      priorQuery = priorQuery.eq('barber_id', validBarberId);
+    }
+
+    const { data: priorAppointments } = await priorQuery
       .order('end_time', { ascending: false })
       .limit(1);
 
@@ -245,6 +269,9 @@ export async function createAppointment(input: CreateBookingInput): Promise<Book
       whatsapp_notified: false,
       notes: input.notes || null,
     };
+    if (validBarberId) {
+      appointmentPayload.barber_id = validBarberId;
+    }
 
     let { data: createdApp, error: appErr } = await (supabase
       .from('appointments') as any)

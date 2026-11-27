@@ -32,13 +32,14 @@ const DEFAULT_CONFIG: BarberConfig = {
 /**
  * Fetches the current barber and business operational configuration
  */
-export async function getBarberConfig(): Promise<BarberConfig> {
+export async function getBarberConfig(barberId?: string | null): Promise<BarberConfig> {
   try {
-    const { data, error } = await supabase
-      .from('barber_config')
-      .select('*')
-      .limit(1)
-      .maybeSingle();
+    const validBarberId = barberId && barberId !== 'default-admin-01' ? barberId : null;
+    let query = supabase.from('barber_config').select('*');
+    if (validBarberId) {
+      query = query.eq('barber_id', validBarberId);
+    }
+    const { data, error } = await query.limit(1).maybeSingle();
 
     if (error || !data) {
       return DEFAULT_CONFIG;
@@ -49,8 +50,8 @@ export async function getBarberConfig(): Promise<BarberConfig> {
       config.custom_banks = DEFAULT_CUSTOM_BANKS;
     }
 
-    // Check client storage cache for resilient custom banks persistence
-    if (typeof window !== 'undefined') {
+    // Check client storage cache for resilient custom banks persistence (only if single-tenant or matching)
+    if (typeof window !== 'undefined' && !validBarberId) {
       try {
         const saved = localStorage.getItem('barber_custom_banks');
         if (saved) {
@@ -70,11 +71,83 @@ export async function getBarberConfig(): Promise<BarberConfig> {
 }
 
 /**
+ * Ensures a newly created barber has an initial barber_config row and starter services
+ */
+export async function ensureBarberInitialized(
+  barberId: string,
+  barberName?: string,
+  businessName?: string
+): Promise<void> {
+  if (!barberId || barberId === 'default-admin-01') return;
+  try {
+    const { data: existingConfig } = await (supabase.from('barber_config') as any)
+      .select('id')
+      .eq('barber_id', barberId)
+      .limit(1)
+      .maybeSingle();
+
+    if (!existingConfig) {
+      await (supabase.from('barber_config') as any).insert({
+        barber_id: barberId,
+        business_name: businessName?.trim() || `${barberName || APP_NAME}`,
+        barber_name: barberName?.trim() || 'Barbero',
+        phone: '+573000000000',
+        base_address: 'Sede Principal',
+        base_lat: DEFAULT_CONFIG.base_lat,
+        base_lng: DEFAULT_CONFIG.base_lng,
+        work_start_time: DEFAULT_CONFIG.work_start_time,
+        work_end_time: DEFAULT_CONFIG.work_end_time,
+        buffer_minutes: DEFAULT_CONFIG.buffer_minutes,
+        operation_mode: 'domicilio',
+        custom_banks: DEFAULT_CUSTOM_BANKS,
+      });
+    }
+
+    const { data: existingServices } = await (supabase.from('services') as any)
+      .select('id')
+      .eq('barber_id', barberId)
+      .limit(1);
+
+    if (!existingServices || existingServices.length === 0) {
+      await (supabase.from('services') as any).insert([
+        {
+          barber_id: barberId,
+          name: 'Corte Clásico & Fade',
+          description: 'Corte moderno con degradado y terminación a navaja.',
+          duration_minutes: 45,
+          price: 25000,
+          active: true,
+        },
+        {
+          barber_id: barberId,
+          name: 'Corte + Barba VIP',
+          description: 'Corte completo, perfilado de barba con toalla caliente e hidratación.',
+          duration_minutes: 60,
+          price: 38000,
+          active: true,
+        },
+        {
+          barber_id: barberId,
+          name: 'Perfilado de Barba',
+          description: 'Diseño y rebaje de barba con navaja y bálsamo.',
+          duration_minutes: 30,
+          price: 18000,
+          active: true,
+        },
+      ]);
+    }
+  } catch (err) {
+    console.warn('[ensureBarberInitialized] Error:', err);
+  }
+}
+
+/**
  * Updates (or inserts if empty) the barber configuration
  */
 export async function updateBarberConfig(
   configId: string,
-  updates: Partial<BarberConfig>
+  updates: Partial<BarberConfig>,
+  barberId?: string | null
 ): Promise<{ success: boolean; data?: BarberConfig; error?: string }> {
   try {
     // Cache custom banks locally for instant resilience
@@ -101,13 +174,15 @@ export async function updateBarberConfig(
     };
 
     // Determine target row id (handle empty table or 'default' placeholder id)
+    const validBarberId = barberId && barberId !== 'default-admin-01' ? barberId : null;
     let targetId: string | null = configId && configId !== 'default' ? configId : null;
 
     if (!targetId) {
-      const { data: existingRow } = await (supabase.from('barber_config') as any)
-        .select('id')
-        .limit(1)
-        .maybeSingle();
+      let existingQuery = (supabase.from('barber_config') as any).select('id');
+      if (validBarberId) {
+        existingQuery = existingQuery.eq('barber_id', validBarberId);
+      }
+      const { data: existingRow } = await existingQuery.limit(1).maybeSingle();
       if (existingRow?.id) {
         targetId = existingRow.id;
       }
@@ -121,7 +196,7 @@ export async function updateBarberConfig(
           .select()
           .maybeSingle();
       } else {
-        const insertPayload = {
+        const insertPayload: Record<string, any> = {
           business_name: DEFAULT_CONFIG.business_name,
           barber_name: DEFAULT_CONFIG.barber_name,
           phone: DEFAULT_CONFIG.phone,
@@ -136,6 +211,9 @@ export async function updateBarberConfig(
           custom_banks: DEFAULT_CUSTOM_BANKS,
           ...payload,
         };
+        if (validBarberId) {
+          insertPayload.barber_id = validBarberId;
+        }
         return await (supabase.from('barber_config') as any)
           .insert(insertPayload)
           .select()
@@ -189,12 +267,19 @@ export async function updateBarberConfig(
 /**
  * Fetches all services (active and inactive) for administration
  */
-export async function getAllServices(): Promise<Service[]> {
+export async function getAllServices(barberId?: string | null): Promise<Service[]> {
   try {
-    const { data, error } = await supabase
+    const validBarberId = barberId && barberId !== 'default-admin-01' ? barberId : null;
+    let query = supabase
       .from('services')
       .select('*')
       .order('price', { ascending: true });
+
+    if (validBarberId) {
+      query = query.eq('barber_id', validBarberId);
+    }
+
+    const { data, error } = await query;
 
     if (error || !data) return [];
     return data as Service[];
@@ -213,16 +298,22 @@ export async function createService(newService: {
   duration_minutes: number;
   price: number;
   active?: boolean;
-}): Promise<{ success: boolean; service?: Service; error?: string }> {
+}, barberId?: string | null): Promise<{ success: boolean; service?: Service; error?: string }> {
   try {
+    const validBarberId = barberId && barberId !== 'default-admin-01' ? barberId : null;
+    const payload: Record<string, any> = {
+      name: newService.name,
+      description: newService.description || null,
+      duration_minutes: Number(newService.duration_minutes),
+      price: Number(newService.price),
+      active: newService.active ?? true,
+    };
+    if (validBarberId) {
+      payload.barber_id = validBarberId;
+    }
+
     const { data, error } = await (supabase.from('services') as any)
-      .insert({
-        name: newService.name,
-        description: newService.description || null,
-        duration_minutes: Number(newService.duration_minutes),
-        price: Number(newService.price),
-        active: newService.active ?? true,
-      })
+      .insert(payload)
       .select()
       .single();
 

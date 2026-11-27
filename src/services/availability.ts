@@ -56,14 +56,19 @@ export async function getAvailableSlots(
   date: string,
   serviceDuration: number,
   clientLat: number,
-  clientLng: number
+  clientLng: number,
+  barberId?: string | null
 ): Promise<AvailableSlot[]> {
   try {
+    const validBarberId = barberId && barberId !== 'default-admin-01' ? barberId : null;
+
     // 1. Fetch barber config
     let config = DEFAULT_CONFIG;
-    const { data: configData, error: configError } = await supabase
-      .from('barber_config')
-      .select('*')
+    let configQuery = supabase.from('barber_config').select('*');
+    if (validBarberId) {
+      configQuery = configQuery.eq('barber_id', validBarberId);
+    }
+    const { data: configData, error: configError } = await configQuery
       .limit(1)
       .maybeSingle();
 
@@ -72,7 +77,7 @@ export async function getAvailableSlots(
     }
 
     // 2. Fetch existing appointments for the target date
-    const { data: appointmentsData, error: appError } = await supabase
+    let appQuery = supabase
       .from('appointments')
       .select(`
         id,
@@ -88,6 +93,12 @@ export async function getAvailableSlots(
       .eq('appointment_date', date)
       .neq('status', 'cancelada')
       .neq('status', 'no_asistio');
+
+    if (validBarberId) {
+      appQuery = appQuery.eq('barber_id', validBarberId);
+    }
+
+    const { data: appointmentsData, error: appError } = await appQuery;
 
     const appointments: AppointmentWithClientLoc[] = (appointmentsData as any) || [];
 

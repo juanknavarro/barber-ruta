@@ -48,16 +48,25 @@ export interface CompleteAppointmentPayment {
 /**
  * Fetches appointments for a specific date with client and service details
  */
-export async function getAppointmentsByDate(date: string): Promise<AppointmentWithDetails[]> {
+export async function getAppointmentsByDate(
+  date: string,
+  barberId?: string | null
+): Promise<AppointmentWithDetails[]> {
   try {
-    const { data, error } = await (supabase.from('appointments') as any)
+    const validBarberId = barberId && barberId !== 'default-admin-01' ? barberId : null;
+    let query = (supabase.from('appointments') as any)
       .select(`
         *,
         client:client_id (*),
         service:service_id (*)
       `)
-      .eq('appointment_date', date)
-      .order('start_time', { ascending: true });
+      .eq('appointment_date', date);
+
+    if (validBarberId) {
+      query = query.eq('barber_id', validBarberId);
+    }
+
+    const { data, error } = await query.order('start_time', { ascending: true });
 
     if (error) {
       console.error('[getAppointmentsByDate] Error:', error.message);
@@ -288,9 +297,17 @@ export async function rescheduleAppointment(
 /**
  * Fetches all clients with recovery stats (days since last visit)
  */
-export async function getClientsWithStats(searchTerm?: string): Promise<ClientWithStats[]> {
+export async function getClientsWithStats(
+  searchTerm?: string,
+  barberId?: string | null
+): Promise<ClientWithStats[]> {
   try {
+    const validBarberId = barberId && barberId !== 'default-admin-01' ? barberId : null;
     let query = supabase.from('clients').select('*');
+
+    if (validBarberId) {
+      query = (query as any).eq('barber_id', validBarberId);
+    }
 
     if (searchTerm && searchTerm.trim()) {
       const term = searchTerm.trim();
@@ -302,9 +319,13 @@ export async function getClientsWithStats(searchTerm?: string): Promise<ClientWi
     if (error || !clientsData) return [];
 
     // Also get all completed appointments to calculate total revenue per client
-    const { data: completedApps } = await (supabase.from('appointments') as any)
+    let appsQuery = (supabase.from('appointments') as any)
       .select('client_id, price')
       .eq('status', 'completada');
+    if (validBarberId) {
+      appsQuery = appsQuery.eq('barber_id', validBarberId);
+    }
+    const { data: completedApps } = await appsQuery;
 
     const spendMap = new Map<string, number>();
     if (completedApps) {
@@ -352,9 +373,13 @@ export const BANK_DISPLAY_NAMES: Record<string, string> = {
 /**
  * Calculates monthly financial report: total revenue, cash vs transfer split, bank breakdown, and lost money
  */
-export async function getMonthFinancialReport(yearMonth: string): Promise<FinancialReport> {
+export async function getMonthFinancialReport(
+  yearMonth: string,
+  barberId?: string | null
+): Promise<FinancialReport> {
   // yearMonth format: "YYYY-MM"
   try {
+    const validBarberId = barberId && barberId !== 'default-admin-01' ? barberId : null;
     const [yearStr, monthStr] = yearMonth.split('-');
     const year = parseInt(yearStr, 10);
     const month = parseInt(monthStr, 10);
@@ -366,7 +391,7 @@ export async function getMonthFinancialReport(yearMonth: string): Promise<Financ
     let error: any = null;
 
     // Try full select with transfer_breakdown and notes
-    const res = await (supabase.from('appointments') as any)
+    let baseQuery = (supabase.from('appointments') as any)
       .select(`
         id,
         price,
@@ -380,10 +405,14 @@ export async function getMonthFinancialReport(yearMonth: string): Promise<Financ
       `)
       .gte('appointment_date', startDate)
       .lte('appointment_date', endDate);
+    if (validBarberId) {
+      baseQuery = baseQuery.eq('barber_id', validBarberId);
+    }
+    const res = await baseQuery;
 
     if (res.error && res.error.message?.includes('transfer_breakdown')) {
       // Graceful fallback if column is absent
-      const fallbackRes = await (supabase.from('appointments') as any)
+      let fallbackQuery = (supabase.from('appointments') as any)
         .select(`
           id,
           price,
@@ -396,6 +425,10 @@ export async function getMonthFinancialReport(yearMonth: string): Promise<Financ
         `)
         .gte('appointment_date', startDate)
         .lte('appointment_date', endDate);
+      if (validBarberId) {
+        fallbackQuery = fallbackQuery.eq('barber_id', validBarberId);
+      }
+      const fallbackRes = await fallbackQuery;
       appointments = fallbackRes.data;
       error = fallbackRes.error;
     } else {
@@ -562,8 +595,12 @@ export async function getMonthFinancialReport(yearMonth: string): Promise<Financ
  * Fetches all appointments for a full month (yearMonth: "YYYY-MM")
  * with client and service details, ordered by date and start_time.
  */
-export async function getMonthAppointments(yearMonth: string): Promise<AppointmentWithDetails[]> {
+export async function getMonthAppointments(
+  yearMonth: string,
+  barberId?: string | null
+): Promise<AppointmentWithDetails[]> {
   try {
+    const validBarberId = barberId && barberId !== 'default-admin-01' ? barberId : null;
     const [yearStr, monthStr] = yearMonth.split('-');
     const year = parseInt(yearStr, 10);
     const month = parseInt(monthStr, 10);
@@ -571,14 +608,20 @@ export async function getMonthAppointments(yearMonth: string): Promise<Appointme
     const startDate = `${yearMonth}-01`;
     const endDate = `${yearMonth}-${String(lastDayNumber).padStart(2, '0')}`;
 
-    const { data, error } = await (supabase.from('appointments') as any)
+    let query = (supabase.from('appointments') as any)
       .select(`
         *,
         client:client_id (*),
         service:service_id (*)
       `)
       .gte('appointment_date', startDate)
-      .lte('appointment_date', endDate)
+      .lte('appointment_date', endDate);
+
+    if (validBarberId) {
+      query = query.eq('barber_id', validBarberId);
+    }
+
+    const { data, error } = await query
       .order('appointment_date', { ascending: true })
       .order('start_time', { ascending: true });
 
@@ -602,6 +645,7 @@ export interface CreateWalkInInput {
   durationMinutes: number;
   mode: 'en_sitio' | 'completada';
   serviceMode?: ServiceMode;
+  barberId?: string | null;
   gpsCoords?: { lat: number; lng: number } | null;
   paymentDetails?: {
     payment_method: PaymentMethod;
@@ -657,6 +701,8 @@ export async function createWalkInAppointment(input: CreateWalkInInput): Promise
     const { dateStr, startTime, endTime } = getLocalTimes(input.durationMinutes || 45);
 
     const effectiveServiceMode: ServiceMode = input.serviceMode || 'domicilio';
+    const validBarberId =
+      input.barberId && input.barberId !== 'default-admin-01' ? input.barberId : null;
 
     // 1. Resolve coordinates & address
     let lat = input.gpsCoords?.lat ?? 8.7509;
@@ -665,10 +711,12 @@ export async function createWalkInAppointment(input: CreateWalkInInput): Promise
 
     if (effectiveServiceMode === 'local' || !input.gpsCoords) {
       try {
-        const { data: config } = await (supabase.from('barber_config') as any)
-          .select('base_address, base_lat, base_lng')
-          .limit(1)
-          .maybeSingle();
+        let cfgQuery = (supabase.from('barber_config') as any)
+          .select('base_address, base_lat, base_lng');
+        if (validBarberId) {
+          cfgQuery = cfgQuery.eq('barber_id', validBarberId);
+        }
+        const { data: config } = await cfgQuery.limit(1).maybeSingle();
         if (config?.base_lat && config?.base_lng) {
           lat = Number(config.base_lat);
           lng = Number(config.base_lng);
@@ -688,11 +736,13 @@ export async function createWalkInAppointment(input: CreateWalkInInput): Promise
 
     if (hasValidPhone) {
       const searchPhone = trimmedPhone.length >= 10 ? trimmedPhone.slice(-10) : trimmedPhone;
-      const { data: existingClient } = await (supabase.from('clients') as any)
+      let existingQuery = (supabase.from('clients') as any)
         .select('*')
-        .or(`phone.eq.${searchPhone},phone.eq.+57${searchPhone}`)
-        .limit(1)
-        .maybeSingle();
+        .or(`phone.eq.${searchPhone},phone.eq.+57${searchPhone}`);
+      if (validBarberId) {
+        existingQuery = existingQuery.eq('barber_id', validBarberId);
+      }
+      const { data: existingClient } = await existingQuery.limit(1).maybeSingle();
 
       if (existingClient) {
         clientId = existingClient.id;
@@ -705,17 +755,20 @@ export async function createWalkInAppointment(input: CreateWalkInInput): Promise
           })
           .eq('id', clientId);
       } else {
+        const clientInsert: Record<string, any> = {
+          phone: searchPhone,
+          full_name: input.clientName.trim() || 'Cliente Espontáneo',
+          address_text: walkInAddress,
+          lat,
+          lng,
+          total_visits: 1,
+          no_shows: 0,
+          last_visit_date: nowIso,
+        };
+        if (validBarberId) clientInsert.barber_id = validBarberId;
+
         const { data: newClient, error: clientErr } = await (supabase.from('clients') as any)
-          .insert({
-            phone: searchPhone,
-            full_name: input.clientName.trim() || 'Cliente Espontáneo',
-            address_text: walkInAddress,
-            lat,
-            lng,
-            total_visits: 1,
-            no_shows: 0,
-            last_visit_date: nowIso,
-          })
+          .insert(clientInsert)
           .select()
           .single();
 
@@ -727,17 +780,20 @@ export async function createWalkInAppointment(input: CreateWalkInInput): Promise
     } else {
       // Anonymous / walk-in without phone: generate uncollidable pseudo-phone
       const pseudoPhone = `ESP-${Date.now().toString().slice(-8)}`;
+      const anonInsert: Record<string, any> = {
+        phone: pseudoPhone,
+        full_name: input.clientName.trim() || 'Cliente Espontáneo',
+        address_text: walkInAddress,
+        lat,
+        lng,
+        total_visits: 1,
+        no_shows: 0,
+        last_visit_date: nowIso,
+      };
+      if (validBarberId) anonInsert.barber_id = validBarberId;
+
       const { data: newClient, error: clientErr } = await (supabase.from('clients') as any)
-        .insert({
-          phone: pseudoPhone,
-          full_name: input.clientName.trim() || 'Cliente Espontáneo',
-          address_text: walkInAddress,
-          lat,
-          lng,
-          total_visits: 1,
-          no_shows: 0,
-          last_visit_date: nowIso,
-        })
+        .insert(anonInsert)
         .select()
         .single();
 
@@ -765,6 +821,9 @@ export async function createWalkInAppointment(input: CreateWalkInInput): Promise
       whatsapp_notified: false,
       notes: input.notes ? `[Walk-in] ${input.notes}` : '[Walk-in] Atención en sitio',
     };
+    if (validBarberId) {
+      appointmentPayload.barber_id = validBarberId;
+    }
 
     if (isCompleted && input.paymentDetails) {
       appointmentPayload.payment_method = input.paymentDetails.payment_method;
@@ -879,18 +938,22 @@ export async function createFamilyServiceAppointment(
 
     if (input.chargeMode === 'separado' || cleanName !== parentClient.full_name) {
       const pseudoPhone = `ESP-FAM-${Date.now().toString().slice(-7)}`;
+      const famClientInsert: Record<string, any> = {
+        phone: pseudoPhone,
+        full_name: cleanName,
+        address_text: parentClient.address_text,
+        address_reference: parentClient.address_reference,
+        lat: parentClient.lat,
+        lng: parentClient.lng,
+        total_visits: 1,
+        no_shows: 0,
+        last_visit_date: nowIso,
+      };
+      if (parentApp.barber_id) {
+        famClientInsert.barber_id = parentApp.barber_id;
+      }
       const { data: newClient, error: clientErr } = await (supabase.from('clients') as any)
-        .insert({
-          phone: pseudoPhone,
-          full_name: cleanName,
-          address_text: parentClient.address_text,
-          address_reference: parentClient.address_reference,
-          lat: parentClient.lat,
-          lng: parentClient.lng,
-          total_visits: 1,
-          no_shows: 0,
-          last_visit_date: nowIso,
-        })
+        .insert(famClientInsert)
         .select()
         .single();
 
@@ -925,6 +988,9 @@ export async function createFamilyServiceAppointment(
       whatsapp_notified: false,
       notes: input.notes ? `${noteTag} | ${input.notes}` : noteTag,
     };
+    if (parentApp.barber_id) {
+      appointmentPayload.barber_id = parentApp.barber_id;
+    }
 
     if (isCompleted && input.paymentDetails) {
       appointmentPayload.payment_method = input.paymentDetails.payment_method;

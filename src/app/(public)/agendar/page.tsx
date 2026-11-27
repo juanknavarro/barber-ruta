@@ -1,7 +1,8 @@
 'use client';
 
-import React, { useState, useEffect, useRef, useMemo, useTransition } from 'react';
+import React, { useState, useEffect, useRef, useMemo, Suspense } from 'react';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import {
   Scissors,
   Phone,
@@ -22,6 +23,7 @@ import { Service, BarberConfig, ServiceMode } from '@/types/database';
 import { findClientByPhone, createAppointment, normalizePhone } from '@/services/booking';
 import { getAvailableSlots, AvailableSlot } from '@/services/availability';
 import { getBarberConfig } from '@/services/settings';
+import { resolveBarberTenant } from '@/services/tenant';
 import { formatCOP, formatTravelTime } from '@/lib/utils';
 import DynamicLocationPicker from '@/components/maps/DynamicLocationPicker';
 import BrandLogo from '@/components/BrandLogo';
@@ -121,7 +123,12 @@ function formatDisplayDate(dateStr: string): string {
   return `${dayCapitalized} ${d} ${monthCapitalized}`;
 }
 
-export default function AgendarCitaPage() {
+function AgendarCitaContent() {
+  const searchParams = useSearchParams();
+  const slugParam = searchParams.get('b');
+  const [barberId, setBarberId] = useState<string | null>(null);
+  const [isTenantReady, setIsTenantReady] = useState(false);
+
   // Form state
   const [phone, setPhone] = useState('');
   const [fullName, setFullName] = useState('');
@@ -187,48 +194,72 @@ export default function AgendarCitaPage() {
     serviceMode: ServiceMode;
   } | null>(null);
 
-  // 1. Fetch barber config (operation_mode) and available services
+  // 1. Resolve tenant by ?b=<slug> (or primary barber), then fetch barber config and services
   useEffect(() => {
+    let isCancelled = false;
     async function loadInitialData() {
+      let resolvedBarberId: string | null = null;
       try {
-        const cfg = await getBarberConfig();
-        setBarberConfig(cfg);
-        if (cfg.operation_mode === 'local') {
-          setServiceMode('local');
-        } else {
-          setServiceMode('domicilio');
+        const tenant = await resolveBarberTenant(slugParam);
+        resolvedBarberId = tenant.barberId;
+        if (!isCancelled) {
+          setBarberId(resolvedBarberId);
+        }
+      } catch (err) {
+        console.warn('Error resolving tenant:', err);
+      }
+
+      try {
+        const cfg = await getBarberConfig(resolvedBarberId);
+        if (!isCancelled) {
+          setBarberConfig(cfg);
+          setServiceMode(cfg.operation_mode === 'local' ? 'local' : 'domicilio');
         }
       } catch (err) {
         console.warn('Using fallback config:', err);
       }
 
       try {
-        const { data, error } = await supabase
+        let srvQuery = supabase
           .from('services')
           .select('*')
           .eq('active', true)
           .order('price', { ascending: true });
+        if (resolvedBarberId) {
+          srvQuery = srvQuery.eq('barber_id', resolvedBarberId);
+        }
+        const { data, error } = await srvQuery;
 
-        if (!error && data && data.length > 0) {
-          setServices(data as Service[]);
-          setSelectedService(data[0] as Service);
-        } else {
-          setSelectedService(FALLBACK_SERVICES[0]);
+        if (!isCancelled) {
+          if (!error && data && data.length > 0) {
+            setServices(data as Service[]);
+            setSelectedService(data[0] as Service);
+          } else {
+            setSelectedService(FALLBACK_SERVICES[0]);
+          }
+          setIsTenantReady(true);
         }
       } catch (err) {
         console.warn('Using fallback services:', err);
-        setSelectedService(FALLBACK_SERVICES[0]);
+        if (!isCancelled) {
+          setSelectedService(FALLBACK_SERVICES[0]);
+          setIsTenantReady(true);
+        }
       }
     }
     loadInitialData();
-  }, []);
+    return () => {
+      isCancelled = true;
+    };
+  }, [slugParam]);
 
   // 2. Auto-recognition by phone when 10 digits are reached
   useEffect(() => {
+    if (!isTenantReady) return;
     const clean = normalizePhone(phone);
     if (clean.length === 10) {
       setIsSearchingClient(true);
-      findClientByPhone(clean)
+      findClientByPhone(clean, barberId)
         .then((client) => {
           setIsSearchingClient(false);
           if (client) {
@@ -249,20 +280,20 @@ export default function AgendarCitaPage() {
     } else {
       setIsReturningClient(false);
     }
-  }, [phone]);
+  }, [phone, barberId, isTenantReady]);
 
   const effectiveLat = serviceMode === 'local' && barberConfig ? barberConfig.base_lat : lat;
   const effectiveLng = serviceMode === 'local' && barberConfig ? barberConfig.base_lng : lng;
 
   // 3. Re-calculate available slots whenever date, service duration, mode, or location change
   useEffect(() => {
-    if (!selectedService || !appointmentDate || !effectiveLat || !effectiveLng) return;
+    if (!isTenantReady || !selectedService || !appointmentDate || !effectiveLat || !effectiveLng) return;
 
     let isCancelled = false;
     setIsLoadingSlots(true);
     setSelectedSlot(null);
 
-    getAvailableSlots(appointmentDate, selectedService.duration_minutes, effectiveLat, effectiveLng)
+    getAvailableSlots(appointmentDate, selectedService.duration_minutes, effectiveLat, effectiveLng, barberId)
       .then((slots) => {
         if (!isCancelled) {
           setAvailableSlots(slots);
@@ -283,7 +314,7 @@ export default function AgendarCitaPage() {
     return () => {
       isCancelled = true;
     };
-  }, [appointmentDate, selectedService?.id, selectedService?.duration_minutes, effectiveLat, effectiveLng, serviceMode]);
+  }, [appointmentDate, selectedService?.id, selectedService?.duration_minutes, effectiveLat, effectiveLng, serviceMode, barberId, isTenantReady]);
 
   // Handle Location Picker Changes
   const handleLocationChange = (newLat: number, newLng: number) => {
@@ -337,6 +368,7 @@ export default function AgendarCitaPage() {
         serviceDuration: selectedService.duration_minutes,
         price: selectedService.price,
         serviceMode,
+        barberId,
         notes,
       });
 
@@ -947,5 +979,19 @@ export default function AgendarCitaPage() {
         </form>
       </div>
     </div>
+  );
+}
+
+export default function AgendarCitaPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-screen bg-neutral-950 flex items-center justify-center">
+          <div className="w-8 h-8 border-2 border-amber-500/20 border-t-amber-500 rounded-full animate-spin" />
+        </div>
+      }
+    >
+      <AgendarCitaContent />
+    </Suspense>
   );
 }

@@ -1,5 +1,5 @@
 import { supabase } from '@/lib/supabase/client';
-import { Admin } from '@/types/database';
+import { LICENSE_MODE } from '@/lib/brand';
 
 export interface AdminSession {
   id: string;
@@ -8,11 +8,13 @@ export interface AdminSession {
   email: string;
   fullName: string;
   role: string;
+  slug?: string | null;
 }
 
 export interface AuthResult {
   success: boolean;
   admin?: AdminSession;
+  redirectTo?: string;
   error?: string;
 }
 
@@ -69,39 +71,72 @@ export async function authenticateAdmin(
       .maybeSingle();
 
     if (!error && adminUser) {
-      if (adminUser.password_hash === passwordHash || DEFAULT_PASSWORD_HASHES.includes(passwordHash)) {
-        return {
-          success: true,
-          admin: {
-            id: adminUser.id,
-            username: adminUser.username,
-            identification: adminUser.identification,
-            email: adminUser.email,
-            fullName: adminUser.full_name,
-            role: adminUser.role || 'admin',
-          },
-        };
-      } else {
+      if (adminUser.password_hash !== passwordHash) {
         return { success: false, error: 'Contraseña incorrecta. Verifica tus datos.' };
       }
-    }
 
-    // 2. Fallback check for default admin credentials (enables zero-friction setup)
-    const isDefaultId =
-      cleanId.toLowerCase() === DEFAULT_ADMIN.username.toLowerCase() ||
-      cleanId === DEFAULT_ADMIN.identification ||
-      cleanId.toLowerCase() === DEFAULT_ADMIN.email.toLowerCase();
+      if (adminUser.active === false) {
+        return {
+          success: false,
+          error: 'Tu cuenta se encuentra desactivada. Contacta al administrador.',
+        };
+      }
 
-    const isDefaultPassword =
-      password === 'BarberRuta2026!' ||
-      password === 'barbero123' ||
-      DEFAULT_PASSWORD_HASHES.includes(passwordHash);
+      const userRole = adminUser.role || 'barber';
+      if (userRole !== 'superadmin' && LICENSE_MODE !== 'DEDICATED') {
+        if (adminUser.subscription_status === 'suspended') {
+          return {
+            success: false,
+            error: 'Tu suscripción está suspendida. Contacta a soporte para reactivar tu cuenta.',
+          };
+        }
 
-    if (isDefaultId && isDefaultPassword) {
+        if (
+          adminUser.subscription_expires_at &&
+          new Date(adminUser.subscription_expires_at) < new Date()
+        ) {
+          return {
+            success: false,
+            error: 'Tu suscripción ha vencido. Renueva tu plan para continuar operando.',
+          };
+        }
+      }
+
       return {
         success: true,
-        admin: DEFAULT_ADMIN,
+        admin: {
+          id: adminUser.id,
+          username: adminUser.username,
+          identification: adminUser.identification,
+          email: adminUser.email,
+          fullName: adminUser.full_name,
+          role: userRole,
+          slug: adminUser.slug || null,
+        },
       };
+    }
+
+    // 2. Offline / empty-DB fallback ONLY when Supabase failed or has no admins
+    const { count: totalAdmins } = await (supabase.from('admins') as any)
+      .select('id', { count: 'exact', head: true });
+
+    if (error || totalAdmins === 0 || totalAdmins === null) {
+      const isDefaultId =
+        cleanId.toLowerCase() === DEFAULT_ADMIN.username.toLowerCase() ||
+        cleanId === DEFAULT_ADMIN.identification ||
+        cleanId.toLowerCase() === DEFAULT_ADMIN.email.toLowerCase();
+
+      const isDefaultPassword =
+        password === 'BarberRuta2026!' ||
+        password === 'barbero123' ||
+        DEFAULT_PASSWORD_HASHES.includes(passwordHash);
+
+      if (isDefaultId && isDefaultPassword) {
+        return {
+          success: true,
+          admin: DEFAULT_ADMIN,
+        };
+      }
     }
 
     return {

@@ -22,6 +22,7 @@ interface MonthlyCalendarViewProps {
   onSelectDateForRoute: (date: string) => void;
   initialYearMonth?: string; // YYYY-MM
   todayStr?: string; // YYYY-MM-DD
+  barberId?: string | null;
 }
 
 const MONTH_NAMES_ES = [
@@ -35,6 +36,7 @@ export default function MonthlyCalendarView({
   onSelectDateForRoute,
   initialYearMonth,
   todayStr = '2026-11-03',
+  barberId,
 }: MonthlyCalendarViewProps) {
   const [currentYearMonth, setCurrentYearMonth] = useState<string>(
     initialYearMonth || todayStr.slice(0, 7)
@@ -52,7 +54,7 @@ export default function MonthlyCalendarView({
   // Fetch month appointments
   useEffect(() => {
     setIsLoading(true);
-    getMonthAppointments(currentYearMonth)
+    getMonthAppointments(currentYearMonth, barberId)
       .then((data) => {
         setAppointments(data);
         setIsLoading(false);
@@ -61,7 +63,7 @@ export default function MonthlyCalendarView({
         console.error('Error fetching month appointments:', err);
         setIsLoading(false);
       });
-  }, [currentYearMonth]);
+  }, [currentYearMonth, barberId]);
 
   // Month navigation
   const handlePrevMonth = () => {

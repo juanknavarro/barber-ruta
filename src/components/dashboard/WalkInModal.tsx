@@ -30,6 +30,7 @@ interface WalkInModalProps {
   availableBanks: { id: string; label: string }[];
   operationMode?: OperationMode;
   barberConfig?: BarberConfig | null;
+  barberId?: string | null;
   onSuccess: (appointment: AppointmentWithDetails, mode: 'en_sitio' | 'completada') => void;
 }
 
@@ -40,6 +41,7 @@ export default function WalkInModal({
   availableBanks,
   operationMode = 'domicilio',
   barberConfig,
+  barberId,
   onSuccess,
 }: WalkInModalProps) {
   // Form fields
@@ -213,6 +215,7 @@ export default function WalkInModal({
         durationMinutes: currentService.duration_minutes,
         mode,
         serviceMode,
+        barberId,
         gpsCoords: serviceMode === 'local' ? null : gpsCoords,
       };
 

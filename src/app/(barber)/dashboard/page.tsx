@@ -82,7 +82,9 @@ import {
   updateService,
   toggleServiceActive,
   deleteService,
+  ensureBarberInitialized,
 } from '@/services/settings';
+import { AdminSession } from '@/services/auth';
 import { logoutAdmin } from '@/services/auth';
 import { formatCOP, formatTravelTime } from '@/lib/utils';
 import DynamicLocationPicker from '@/components/maps/DynamicLocationPicker';
@@ -358,6 +360,14 @@ function BarberDashboardContent() {
     setCurrentMonth(`${nextY}-${nextM}`);
   };
 
+  // Authenticated barber session (Multi-tenant)
+  const [barberSession, setBarberSession] = useState<AdminSession | null>(null);
+  const [isSessionReady, setIsSessionReady] = useState(false);
+  const barberId =
+    barberSession?.id && barberSession.id !== 'default-admin-01'
+      ? barberSession.id
+      : null;
+
   // Tab 5: Ajustes
   const [barberConfig, setBarberConfig] = useState<BarberConfig | null>(null);
   const [configForm, setConfigForm] = useState<Partial<BarberConfig>>({});
@@ -526,7 +536,7 @@ function BarberDashboardContent() {
     setCurrentMonth((prev) => (prev !== month ? month : prev));
   }, []);
 
-  // Check URL query on mount for direct tab navigation (e.g. /dashboard?tab=ajustes)
+  // Check URL query on mount and resolve authenticated barber session
   useEffect(() => {
     if (typeof window !== 'undefined') {
       const searchParams = new URLSearchParams(window.location.search);
@@ -536,26 +546,60 @@ function BarberDashboardContent() {
       }
     }
 
-    // Load initial barber configuration, payment accounts and active services
-    getBarberConfig().then((cfg) => {
-      setBarberConfig(cfg);
-      if (cfg.custom_banks && cfg.custom_banks.length > 0) {
-        setBanksList(cfg.custom_banks);
+    let isCancelled = false;
+    async function initSessionAndConfig() {
+      let resolvedId: string | null = null;
+      try {
+        const res = await fetch('/api/auth/me');
+        if (res.ok) {
+          const data = await res.json();
+          if (data?.authenticated && data.admin && !isCancelled) {
+            setBarberSession(data.admin as AdminSession);
+            if (data.admin.id && data.admin.id !== 'default-admin-01') {
+              resolvedId = data.admin.id;
+              await ensureBarberInitialized(data.admin.id, data.admin.fullName);
+            }
+          }
+        }
+      } catch (err) {
+        console.warn('[Dashboard] Could not fetch /api/auth/me:', err);
       }
-    });
-    getAllServices().then(setAllServices);
+
+      try {
+        const [cfg, svcs] = await Promise.all([
+          getBarberConfig(resolvedId),
+          getAllServices(resolvedId),
+        ]);
+        if (!isCancelled) {
+          setBarberConfig(cfg);
+          setConfigForm(cfg);
+          if (cfg.custom_banks && cfg.custom_banks.length > 0) {
+            setBanksList(cfg.custom_banks);
+          }
+          setAllServices(svcs);
+        }
+      } finally {
+        if (!isCancelled) {
+          setIsSessionReady(true);
+        }
+      }
+    }
+
+    initSessionAndConfig();
+    return () => {
+      isCancelled = true;
+    };
   }, []);
 
-  // Fetch appointments when selectedDate changes (Strict Date Filtering + Realtime)
+  // Fetch appointments when selectedDate or barberId changes (Strict Date Filtering + Realtime)
   useEffect(() => {
-    if (!selectedDate) return;
+    if (!selectedDate || !isSessionReady) return;
     let isCurrent = true;
     setIsLoadingAppointments(true);
 
-    getAppointmentsByDate(selectedDate)
+    getAppointmentsByDate(selectedDate, barberId)
       .then((data) => {
         if (!isCurrent) return;
-        // Strict filter to guarantee ONLY selectedDate appointments are stored
         const filtered = data.filter((a) => a.appointment_date === selectedDate);
         setAppointments(filtered);
         setIsLoadingAppointments(false);
@@ -566,9 +610,9 @@ function BarberDashboardContent() {
         setIsLoadingAppointments(false);
       });
 
-    // Realtime listener for appointments (listens to all changes to capture reschedules to/from selectedDate)
+    // Realtime listener for appointments
     const channel = supabase
-      .channel(`dashboard-realtime-appointments-${selectedDate}`)
+      .channel(`dashboard-realtime-appointments-${selectedDate}-${barberId || 'all'}`)
       .on(
         'postgres_changes',
         {
@@ -577,7 +621,7 @@ function BarberDashboardContent() {
           table: 'appointments',
         },
         () => {
-          getAppointmentsByDate(selectedDate).then((data) => {
+          getAppointmentsByDate(selectedDate, barberId).then((data) => {
             if (!isCurrent) return;
             setAppointments(data.filter((a) => a.appointment_date === selectedDate));
           });
@@ -589,17 +633,18 @@ function BarberDashboardContent() {
       isCurrent = false;
       supabase.removeChannel(channel);
     };
-  }, [selectedDate]);
+  }, [selectedDate, barberId, isSessionReady]);
 
   // Load Tab-specific data on tab switch
   useEffect(() => {
+    if (!isSessionReady) return;
     if (activeTab === 'ruta' && selectedDate) {
-      getAppointmentsByDate(selectedDate).then((data) => {
+      getAppointmentsByDate(selectedDate, barberId).then((data) => {
         setAppointments(data.filter((a) => a.appointment_date === selectedDate));
       });
     } else if (activeTab === 'recordatorios' && tomorrowStr) {
       setIsLoadingTomorrow(true);
-      getAppointmentsByDate(tomorrowStr)
+      getAppointmentsByDate(tomorrowStr, barberId)
         .then((data) => {
           setTomorrowAppointments(data);
           setIsLoadingTomorrow(false);
@@ -607,7 +652,7 @@ function BarberDashboardContent() {
         .catch(() => setIsLoadingTomorrow(false));
     } else if (activeTab === 'clientes') {
       setIsLoadingClients(true);
-      getClientsWithStats(clientSearch)
+      getClientsWithStats(clientSearch, barberId)
         .then((data) => {
           setClients(data);
           setIsLoadingClients(false);
@@ -615,7 +660,7 @@ function BarberDashboardContent() {
         .catch(() => setIsLoadingClients(false));
     } else if (activeTab === 'finanzas' && currentMonth) {
       setIsLoadingFinances(true);
-      getMonthFinancialReport(currentMonth)
+      getMonthFinancialReport(currentMonth, barberId)
         .then((data) => {
           setFinancialReport(data);
           setIsLoadingFinances(false);
@@ -623,7 +668,7 @@ function BarberDashboardContent() {
         .catch(() => setIsLoadingFinances(false));
     } else if (activeTab === 'ajustes') {
       setIsLoadingServices(true);
-      Promise.all([getBarberConfig(), getAllServices()])
+      Promise.all([getBarberConfig(barberId), getAllServices(barberId)])
         .then(([cfg, svcs]) => {
           setBarberConfig(cfg);
           setConfigForm(cfg);
@@ -635,16 +680,16 @@ function BarberDashboardContent() {
         })
         .catch(() => setIsLoadingServices(false));
     }
-  }, [activeTab, tomorrowStr, currentMonth, selectedDate]);
+  }, [activeTab, tomorrowStr, currentMonth, selectedDate, barberId, isSessionReady]);
 
   // Handle client search debounce
   useEffect(() => {
-    if (activeTab !== 'clientes') return;
+    if (activeTab !== 'clientes' || !isSessionReady) return;
     const timeout = setTimeout(() => {
-      getClientsWithStats(clientSearch).then(setClients);
+      getClientsWithStats(clientSearch, barberId).then(setClients);
     }, 300);
     return () => clearTimeout(timeout);
-  }, [clientSearch, activeTab]);
+  }, [clientSearch, activeTab, barberId, isSessionReady]);
 
   // Base URL for tracking links
   const baseUrl = typeof window !== 'undefined' ? window.location.origin : 'https://barberruta.app';
@@ -672,7 +717,7 @@ function BarberDashboardContent() {
 
     // Refresh monthly financial metrics
     if (currentMonth) {
-      getMonthFinancialReport(currentMonth).then(setFinancialReport);
+      getMonthFinancialReport(currentMonth, barberId).then(setFinancialReport);
     }
   };
 
@@ -693,7 +738,7 @@ function BarberDashboardContent() {
     );
 
     if (currentMonth) {
-      getMonthFinancialReport(currentMonth).then(setFinancialReport);
+      getMonthFinancialReport(currentMonth, barberId).then(setFinancialReport);
     }
   };
 
@@ -902,7 +947,7 @@ function BarberDashboardContent() {
     setIsSavingBanks(true);
     const res = await updateBarberConfig(barberConfig.id, {
       custom_banks: banksList,
-    });
+    }, barberId);
     setIsSavingBanks(false);
     if (res.success && res.data) {
       setBarberConfig(res.data);
@@ -1210,7 +1255,7 @@ function BarberDashboardContent() {
       }
 
       // Re-fetch in background to ensure total synchronization
-      getAppointmentsByDate(selectedDate).then((data) => {
+      getAppointmentsByDate(selectedDate, barberId).then((data) => {
         setAppointments(data.filter((a) => a.appointment_date === selectedDate));
       });
     } else {
@@ -1245,7 +1290,7 @@ function BarberDashboardContent() {
     setIsSavingConfig(true);
     setConfigSuccessMsg(null);
 
-    const res = await updateBarberConfig(barberConfig?.id || 'default', configForm);
+    const res = await updateBarberConfig(barberConfig?.id || 'default', configForm, barberId);
     setIsSavingConfig(false);
 
     if (res.success && res.data) {
@@ -1271,7 +1316,7 @@ function BarberDashboardContent() {
       base_address: baseAddress,
       base_lat: baseLat,
       base_lng: baseLng,
-    });
+    }, barberId);
     setIsSavingBaseLocation(false);
 
     if (res.success && res.data) {
@@ -1398,7 +1443,7 @@ function BarberDashboardContent() {
         duration_minutes: serviceModal.duration_minutes,
         price: serviceModal.price,
         active: serviceModal.active,
-      });
+      }, barberId);
 
       if (res.success && res.service) {
         setAllServices((prev) => [...prev, res.service!]);
@@ -1943,6 +1988,17 @@ function BarberDashboardContent() {
               {theme === 'dark' ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-amber-500" />}
             </button>
 
+            {barberSession?.role === 'superadmin' && (
+              <Link
+                href="/superadmin"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-purple-500/15 hover:bg-purple-500/25 border border-purple-500/30 text-purple-300 text-xs font-bold transition shrink-0"
+                title="Ir al Panel SuperAdmin"
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">SuperAdmin</span>
+              </Link>
+            )}
+
             <button
               type="button"
               onClick={() => setIsWalkInModalOpen(true)}
@@ -2304,6 +2360,7 @@ function BarberDashboardContent() {
         {activeTab === 'calendario' && (
           <MonthlyCalendarView
             todayStr={todayStr}
+            barberId={barberId}
             onSelectDateForRoute={(targetDate) => {
               setSelectedDate(targetDate);
               setActiveTab('ruta');
@@ -2666,7 +2723,7 @@ function BarberDashboardContent() {
         {activeTab === 'ajustes' && (
           <div className="space-y-6">
             {/* Header info */}
-            <div className="bg-neutral-900/80 border border-neutral-800 rounded-3xl p-5 sm:p-6 space-y-2">
+            <div className="bg-neutral-900/80 border border-neutral-800 rounded-3xl p-5 sm:p-6 space-y-3">
               <div className="flex items-center justify-between">
                 <div>
                   <h2 className="text-base sm:text-lg font-bold text-white flex items-center gap-2">
@@ -2677,6 +2734,34 @@ function BarberDashboardContent() {
                     Personaliza los datos de tu negocio, horarios de atención y el catálogo de cortes y tarifas.
                   </p>
                 </div>
+              </div>
+
+              {/* Enlace público personalizado para clientes */}
+              <div className="p-3.5 rounded-2xl bg-neutral-950/80 border border-neutral-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="min-w-0">
+                  <span className="text-[11px] font-bold text-amber-400 uppercase tracking-wider block">
+                    Tu Enlace Público para Clientes
+                  </span>
+                  <code className="text-xs text-neutral-200 font-mono truncate block mt-0.5">
+                    {barberSession?.slug
+                      ? `${baseUrl}/agendar?b=${barberSession.slug}`
+                      : `${baseUrl}/agendar`}
+                  </code>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const publicLink = barberSession?.slug
+                      ? `${baseUrl}/agendar?b=${barberSession.slug}`
+                      : `${baseUrl}/agendar`;
+                    navigator.clipboard?.writeText(publicLink);
+                    showToast('Enlace Copiado', 'Compártelo por WhatsApp o Instagram con tus clientes.');
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-neutral-950 font-bold text-xs flex items-center justify-center gap-1.5 transition shrink-0 cursor-pointer"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Copiar Enlace para Clientes</span>
+                </button>
               </div>
             </div>
 
@@ -3497,6 +3582,7 @@ function BarberDashboardContent() {
         availableBanks={availableBanks}
         operationMode={barberConfig?.operation_mode || 'domicilio'}
         barberConfig={barberConfig}
+        barberId={barberId}
         onSuccess={handleWalkInSuccess}
       />
 

@@ -55,8 +55,9 @@ export default function BarberLoginPage() {
       const result = await loginAdmin(identifier, password);
 
       if (result.success) {
-        // Redirection to dashboard
-        router.push('/dashboard');
+        // Redirection based on role (superadmin -> /superadmin, barber/admin -> /dashboard)
+        const target = result.redirectTo || (result.admin?.role === 'superadmin' ? '/superadmin' : '/dashboard');
+        router.push(target);
         router.refresh();
       } else {
         setError(result.error || 'Credenciales inválidas. Revisa tus datos e intenta nuevamente.');

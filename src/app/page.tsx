@@ -1,22 +1,30 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, Suspense } from 'react';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import { Navigation, Calendar, ShieldCheck, ArrowRight, Clock } from 'lucide-react';
 import BrandLogo from '@/components/BrandLogo';
 import { APP_NAME, IS_DEDICATED_LICENSE } from '@/lib/brand';
 import { getBarberConfig } from '@/services/settings';
+import { resolveBarberTenant } from '@/services/tenant';
 import { BarberConfig } from '@/types/database';
 
-export default function HomePage() {
+function HomeContent() {
+  const searchParams = useSearchParams();
+  const slugParam = searchParams.get('b');
   const [config, setConfig] = useState<BarberConfig | null>(null);
 
   useEffect(() => {
-    getBarberConfig().then(setConfig).catch(() => {});
-  }, []);
+    resolveBarberTenant(slugParam)
+      .then((t) => getBarberConfig(t.barberId))
+      .then(setConfig)
+      .catch(() => {});
+  }, [slugParam]);
 
   const brandName = config?.business_name?.trim() || APP_NAME;
   const opMode = config?.operation_mode || 'domicilio';
+  const agendarHref = slugParam ? `/agendar?b=${encodeURIComponent(slugParam)}` : '/agendar';
 
   return (
     <div className="min-h-screen bg-neutral-950 text-neutral-100 flex flex-col justify-between selection:bg-amber-500 selection:text-neutral-950">
@@ -44,7 +52,7 @@ export default function HomePage() {
               Panel Barbero
             </Link>
             <Link
-              href="/agendar"
+              href={agendarHref}
               className="px-4 py-2 rounded-xl text-xs font-bold text-neutral-950 bg-amber-500 hover:bg-amber-400 transition shadow-md shadow-amber-500/20"
             >
               Agendar Cita
@@ -78,7 +86,7 @@ export default function HomePage() {
         {/* CTA Buttons */}
         <div className="flex flex-col sm:flex-row items-center justify-center gap-4 pt-4">
           <Link
-            href="/agendar"
+            href={agendarHref}
             className="w-full sm:w-auto px-8 py-3.5 rounded-2xl bg-amber-500 hover:bg-amber-400 text-neutral-950 font-bold text-base flex items-center justify-center gap-2 transition shadow-xl shadow-amber-500/20"
           >
             <Calendar className="w-5 h-5" />
@@ -136,5 +144,19 @@ export default function HomePage() {
         {brandName} &copy; 2026 — {IS_DEDICATED_LICENSE ? 'Sistema de Reservas y Gestión.' : 'Plataforma SaaS PWA para Barberías.'}
       </footer>
     </div>
+  );
+}
+
+export default function HomePage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-screen bg-neutral-950 flex items-center justify-center">
+          <div className="w-8 h-8 border-2 border-amber-500/20 border-t-amber-500 rounded-full animate-spin" />
+        </div>
+      }
+    >
+      <HomeContent />
+    </Suspense>
   );
 }

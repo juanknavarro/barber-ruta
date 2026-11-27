@@ -7,12 +7,15 @@ export function middleware(request: NextRequest) {
 
   // Validate session token structure
   let isAuthenticated = false;
+  let userRole: string | null = null;
+
   if (sessionCookie && sessionCookie.length > 20) {
     try {
       const jsonStr = Buffer.from(sessionCookie, 'base64').toString('utf-8');
       const session = JSON.parse(jsonStr);
-      if (session && session.id && (session.role === 'admin' || session.username)) {
+      if (session && session.id && (session.role || session.username)) {
         isAuthenticated = true;
+        userRole = session.role || 'barber';
       }
     } catch {
       isAuthenticated = false;
@@ -30,6 +33,18 @@ export function middleware(request: NextRequest) {
     }
   }
 
+  // Protected routes: /superadmin (requires role === 'superadmin')
+  if (pathname === '/superadmin' || pathname.startsWith('/superadmin/')) {
+    if (!isAuthenticated) {
+      const loginUrl = new URL('/login', request.url);
+      loginUrl.searchParams.set('redirect', pathname);
+      return NextResponse.redirect(loginUrl);
+    }
+    if (userRole !== 'superadmin') {
+      return NextResponse.redirect(new URL('/dashboard', request.url));
+    }
+  }
+
   // Protected routes: /dashboard and its sub-paths
   if (pathname === '/dashboard' || pathname.startsWith('/dashboard/')) {
     if (!isAuthenticated) {
@@ -39,10 +54,11 @@ export function middleware(request: NextRequest) {
     }
   }
 
-  // If already authenticated and trying to visit /login, redirect to /dashboard
+  // If already authenticated and trying to visit /login, redirect by role
   if (pathname === '/login') {
     if (isAuthenticated) {
-      return NextResponse.redirect(new URL('/dashboard', request.url));
+      const target = userRole === 'superadmin' ? '/superadmin' : '/dashboard';
+      return NextResponse.redirect(new URL(target, request.url));
     }
   }
 
@@ -50,6 +66,5 @@ export function middleware(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ['/dashboard', '/dashboard/:path*', '/login'],
+  matcher: ['/dashboard', '/dashboard/:path*', '/superadmin', '/superadmin/:path*', '/login'],
 };
-

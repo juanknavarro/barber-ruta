@@ -14,6 +14,10 @@ export type OperationMode = 'domicilio' | 'local' | 'hibrido';
 
 export type ServiceMode = 'domicilio' | 'local';
 
+export type SubscriptionStatus = 'active' | 'trial' | 'suspended';
+
+export type AdminRole = 'superadmin' | 'barber' | 'admin';
+
 export type BankEntity = 'nequi' | 'bancolombia' | 'daviplata' | 'bbva' | 'movii' | 'otro' | (string & {});
 
 export interface CustomBankConfig {
@@ -31,6 +35,7 @@ export interface TransferItem {
 
 export interface BarberConfig {
   id: string;
+  barber_id?: string;
   business_name: string;
   barber_name: string;
   phone: string;
@@ -54,7 +59,11 @@ export interface Admin {
   email: string;
   password_hash: string;
   full_name: string;
-  role: string;
+  role: AdminRole | string;
+  slug?: string | null;
+  subscription_status?: SubscriptionStatus;
+  subscription_expires_at?: string | null;
+  plan_name?: string | null;
   active: boolean;
   created_at: string;
   updated_at: string;
@@ -62,6 +71,7 @@ export interface Admin {
 
 export interface Service {
   id: string;
+  barber_id?: string;
   name: string;
   description: string | null;
   duration_minutes: number;
@@ -72,6 +82,7 @@ export interface Service {
 
 export interface Client {
   id: string;
+  barber_id?: string;
   phone: string;
   full_name: string;
   address_text: string;
@@ -86,6 +97,7 @@ export interface Client {
 
 export interface Appointment {
   id: string;
+  barber_id?: string;
   tracking_token: string;
   client_id: string;
   service_id: string;

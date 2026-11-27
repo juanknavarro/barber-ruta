@@ -25,6 +25,7 @@ import { APP_NAME } from '@/lib/brand';
 
 interface TrackingData {
   id: string;
+  barber_id?: string | null;
   tracking_token: string;
   appointment_date: string;
   start_time: string;
@@ -125,22 +126,12 @@ function TrackLiveView({
       setIsLoading(true);
       setError(null);
       try {
-        // Fetch Barber Config
-        const { data: configData } = await supabase
-          .from('barber_config')
-          .select('*')
-          .limit(1)
-          .maybeSingle();
-
-        if (configData && !isCancelled) {
-          setBarberConfig(configData as BarberConfig);
-        }
-
-        // Fetch Appointment with Client and Service
+        // 1. Fetch Appointment with Client and Service (includes barber_id)
         const { data: appData, error: appError } = await supabase
           .from('appointments')
           .select(`
             id,
+            barber_id,
             tracking_token,
             appointment_date,
             start_time,
@@ -175,8 +166,20 @@ function TrackLiveView({
           throw new Error('No encontramos una cita activa con este código de seguimiento.');
         }
 
+        const typedApp = appData as unknown as TrackingData;
+
+        // 2. Fetch Barber Config scoped to appointment.barber_id
+        let cfgQuery = supabase.from('barber_config').select('*');
+        if (typedApp.barber_id) {
+          cfgQuery = cfgQuery.eq('barber_id', typedApp.barber_id);
+        }
+        const { data: configData } = await cfgQuery.limit(1).maybeSingle();
+
         if (!isCancelled) {
-          setAppointment(appData as unknown as TrackingData);
+          if (configData) {
+            setBarberConfig(configData as BarberConfig);
+          }
+          setAppointment(typedApp);
         }
       } catch (err: any) {
         if (!isCancelled) {
