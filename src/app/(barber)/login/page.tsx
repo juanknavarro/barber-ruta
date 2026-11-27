@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
@@ -14,9 +14,20 @@ import {
   KeyRound,
 } from 'lucide-react';
 import { loginAdmin } from '@/services/auth';
+import { getBarberConfig } from '@/services/settings';
+import BrandLogo from '@/components/BrandLogo';
+import { APP_NAME } from '@/lib/brand';
+import { BarberConfig } from '@/types/database';
 
 export default function BarberLoginPage() {
   const router = useRouter();
+  const [barberConfig, setBarberConfig] = useState<BarberConfig | null>(null);
+
+  useEffect(() => {
+    getBarberConfig().then(setBarberConfig).catch(() => {});
+  }, []);
+
+  const brandName = barberConfig?.business_name?.trim() || APP_NAME;
 
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
@@ -63,11 +74,14 @@ export default function BarberLoginPage() {
       {/* Top Navbar / Brand */}
       <header className="max-w-md w-full mx-auto flex items-center justify-between">
         <Link href="/" className="flex items-center gap-2.5 group">
-          <div className="w-10 h-10 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-400 flex items-center justify-center font-bold text-lg group-hover:scale-105 transition shadow-lg shadow-amber-500/5">
-            ✂️
-          </div>
+          <BrandLogo
+            logoUrl={barberConfig?.logo_url}
+            businessName={brandName}
+            size="md"
+            className="group-hover:scale-105 transition"
+          />
           <span className="font-extrabold text-base tracking-tight text-white group-hover:text-amber-400 transition">
-            BarberRuta
+            {brandName}
           </span>
         </Link>
 
@@ -84,9 +98,13 @@ export default function BarberLoginPage() {
       <main className="max-w-md w-full mx-auto my-auto py-6">
         <div className="bg-neutral-900/90 border border-neutral-800 rounded-3xl p-6 sm:p-8 space-y-6 shadow-2xl backdrop-blur">
           {/* Header */}
-          <div className="text-center space-y-2">
-            <div className="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-amber-400 text-xl mb-1 shadow-md shadow-amber-500/10">
-              <Lock className="w-5 h-5" />
+          <div className="text-center space-y-2.5">
+            <div className="flex justify-center mb-1">
+              <BrandLogo
+                logoUrl={barberConfig?.logo_url}
+                businessName={brandName}
+                size="lg"
+              />
             </div>
             <h1 className="text-2xl font-black tracking-tight text-white">
               Panel del Barbero
@@ -186,7 +204,7 @@ export default function BarberLoginPage() {
 
       {/* Footer */}
       <footer className="text-center text-[11px] text-neutral-600">
-        BarberRuta Admin Auth &copy; 2026 — Acceso seguro para profesionales.
+        {brandName} Admin Auth &copy; 2026 — Acceso seguro para profesionales.
       </footer>
     </div>
   );

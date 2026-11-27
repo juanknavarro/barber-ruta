@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import "leaflet/dist/leaflet.css";
 import "./globals.css";
+import { APP_NAME } from "@/lib/brand";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -14,8 +15,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "BarberRuta | Plataforma SaaS de Barberos a Domicilio",
-  description: "Agenda de citas a domicilio con cálculo de rutas en tiempo real mediante OSRM y OpenStreetMap.",
+  title: `${APP_NAME} | Gestión Inteligente de Barbería y Rutas`,
+  description: "Agenda de citas en barbería o a domicilio con cálculo de rutas en tiempo real mediante OSRM y OpenStreetMap.",
   icons: {
     icon: '/icon.png',
     apple: '/icon.png',

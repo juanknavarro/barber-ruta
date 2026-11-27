@@ -20,6 +20,8 @@ import { supabase } from '@/lib/supabase/client';
 import { AppointmentStatus, BarberConfig, ServiceMode } from '@/types/database';
 import { formatCOP, formatTravelTime } from '@/lib/utils';
 import DynamicRouteTrackerMap from '@/components/maps/DynamicRouteTrackerMap';
+import BrandLogo from '@/components/BrandLogo';
+import { APP_NAME } from '@/lib/brand';
 
 interface TrackingData {
   id: string;
@@ -53,7 +55,7 @@ interface TrackingData {
 
 const DEFAULT_BARBER_CONFIG: BarberConfig = {
   id: 'default',
-  business_name: 'BarberRuta VIP',
+  business_name: APP_NAME,
   barber_name: 'Carlos "El Mago" Mendoza',
   phone: '+573001234567',
   base_address: 'Centro, Montería',
@@ -261,18 +263,26 @@ function TrackLiveView({
   }
 
   const isLocalService = appointment.service_mode === 'local';
+  const localStepOrder: AppointmentStatus[] = ['confirmada', 'en_camino', 'completada'];
+  const activeStepOrder = isLocalService ? localStepOrder : STEP_ORDER;
+
   const stepLabels = isLocalService
     ? {
         ...STEP_LABELS,
+        confirmada: {
+          title: 'Confirmada',
+          subtitle: 'Turno agendado en el local',
+          icon: '✓',
+        },
         en_camino: {
-          title: 'Listo en Local',
-          subtitle: 'Tu barbero te espera en el local',
+          title: 'Tu Turno / En Silla',
+          subtitle: 'Tu barbero te espera en la silla',
           icon: '💈',
         },
-        en_sitio: {
-          title: 'En Atención',
-          subtitle: 'Ya estás en la barbería',
-          icon: '💺',
+        completada: {
+          title: 'Completada',
+          subtitle: '¡Servicio realizado!',
+          icon: '✂️',
         },
       }
     : STEP_LABELS;
@@ -285,8 +295,14 @@ function TrackLiveView({
   const clientLat = appointment.client?.lat || barberConfig.base_lat;
   const clientLng = appointment.client?.lng || barberConfig.base_lng;
 
-  // Determine active step index
-  const currentStepIndex = STEP_ORDER.indexOf(appointment.status);
+  // Determine active step index (in local mode, map intermediate statuses cleanly to 3 steps)
+  const effectiveLocalStatus: AppointmentStatus =
+    isLocalService && (appointment.status === 'en_sitio' || appointment.status === 'en_camino')
+      ? 'en_camino'
+      : isLocalService && appointment.status === 'alistando'
+      ? 'confirmada'
+      : appointment.status;
+  const currentStepIndex = activeStepOrder.indexOf(effectiveLocalStatus);
   const isCanceled = appointment.status === 'cancelada' || appointment.status === 'no_asistio';
 
   const cleanPhone = (barberConfig.phone || '').replace(/\D/g, '');
@@ -297,20 +313,37 @@ function TrackLiveView({
   return (
     <div className="min-h-screen bg-neutral-950 text-neutral-100 py-6 sm:py-10 px-4 sm:px-6">
       <div className="max-w-2xl mx-auto space-y-6">
+        {/* Top Navigation Back */}
+        <div className="flex items-center justify-between">
+          <Link
+            href="/"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-neutral-900 border border-neutral-800 hover:border-neutral-700 text-xs font-semibold text-neutral-300 hover:text-white transition"
+          >
+            ← Volver al Inicio
+          </Link>
+        </div>
+
         {/* Top Header Card */}
         <div className="bg-neutral-900/90 border border-neutral-800 rounded-3xl p-6 shadow-xl backdrop-blur space-y-4">
-          <div className="flex items-center justify-between border-b border-neutral-800/80 pb-4">
-            <div>
-              <span className="text-[11px] font-bold uppercase tracking-wider text-amber-400 flex items-center gap-1.5">
-                <Sparkles className="w-3.5 h-3.5" />
-                Seguimiento en Vivo
-              </span>
-              <h1 className="text-xl sm:text-2xl font-black text-white mt-0.5">
-                {barberConfig.business_name}
-              </h1>
-              <p className="text-xs text-neutral-400 font-mono mt-0.5">
-                Cita: <span className="text-amber-400 font-bold">{token}</span>
-              </p>
+          <div className="flex items-center justify-between border-b border-neutral-800/80 pb-4 gap-3">
+            <div className="flex items-center gap-3.5 min-w-0">
+              <BrandLogo
+                logoUrl={barberConfig.logo_url}
+                businessName={barberConfig.business_name}
+                size="lg"
+              />
+              <div>
+                <span className="text-[11px] font-bold uppercase tracking-wider text-amber-400 flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5" />
+                  {isLocalService ? 'Estado de Tu Turno' : 'Seguimiento en Vivo'}
+                </span>
+                <h1 className="text-xl sm:text-2xl font-black text-white mt-0.5">
+                  {barberConfig.business_name}
+                </h1>
+                <p className="text-xs text-neutral-400 font-mono mt-0.5">
+                  Cita: <span className="text-amber-400 font-bold">{token}</span>
+                </p>
+              </div>
             </div>
 
             <div className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-xs font-semibold">
@@ -337,8 +370,8 @@ function TrackLiveView({
           {/* Stepper progress bar */}
           {!isCanceled && (
             <div className="py-2">
-              <div className="grid grid-cols-5 gap-1.5 sm:gap-2 text-center">
-                {STEP_ORDER.map((stepKey, idx) => {
+              <div className={`grid ${isLocalService ? 'grid-cols-3' : 'grid-cols-5'} gap-1.5 sm:gap-2 text-center`}>
+                {activeStepOrder.map((stepKey, idx) => {
                   const stepInfo = stepLabels[stepKey];
                   const isPassed = currentStepIndex > idx;
                   const isCurrent = currentStepIndex === idx;
@@ -373,9 +406,9 @@ function TrackLiveView({
               <div className="mt-4 p-3 rounded-xl bg-neutral-950/70 border border-neutral-800 text-center text-xs">
                 <span className="text-neutral-400">Estado actual: </span>
                 <span className="font-bold text-amber-400">
-                  {stepLabels[appointment.status]?.title || appointment.status}
+                  {stepLabels[effectiveLocalStatus]?.title || appointment.status}
                 </span>
-                <span className="text-neutral-400"> — {stepLabels[appointment.status]?.subtitle}</span>
+                <span className="text-neutral-400"> — {stepLabels[effectiveLocalStatus]?.subtitle}</span>
               </div>
             </div>
           )}

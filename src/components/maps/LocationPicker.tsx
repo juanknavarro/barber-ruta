@@ -51,7 +51,13 @@ function MapEventsHandler({
 function MapRecenter({ lat, lng }: { lat: number; lng: number }) {
   const map = useMap();
   useEffect(() => {
-    map.flyTo([lat, lng], map.getZoom(), { duration: 1.2 });
+    try {
+      if (map && map.getContainer()) {
+        map.flyTo([lat, lng], map.getZoom(), { duration: 1.2 });
+      }
+    } catch {
+      // Ignore flyTo errors if map is unmounting
+    }
   }, [lat, lng, map]);
   return null;
 }
@@ -65,11 +71,21 @@ export default function LocationPicker({
   onAddressResolved,
   currentAddress,
 }: LocationPickerProps) {
+  const [isMounted, setIsMounted] = useState(false);
+  const [mapKey] = useState(
+    () => `leaflet-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+  );
   const [position, setPosition] = useState<[number, number]>([initialLat, initialLng]);
   const [isLocating, setIsLocating] = useState(false);
   const [isGeocoding, setIsGeocoding] = useState(false);
   const [resolvedAddress, setResolvedAddress] = useState<string | null>(currentAddress || null);
   const [geoError, setGeoError] = useState<string | null>(null);
+
+  // Ensure Leaflet only mounts after client DOM commit and tears down cleanly on unmount
+  useEffect(() => {
+    setIsMounted(true);
+    return () => setIsMounted(false);
+  }, []);
 
   // Sync state if props change from outside (e.g. phone auto-recognition)
   useEffect(() => {
@@ -147,27 +163,34 @@ export default function LocationPicker({
   return (
     <div className="relative space-y-2">
       <div className={`relative rounded-2xl overflow-hidden border border-neutral-800 bg-neutral-900 shadow-inner ${className}`}>
-        <MapContainer
-          center={position}
-          zoom={15}
-          scrollWheelZoom={false}
-          className="w-full h-full z-0"
-        >
-          <TileLayer
-            attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
-            url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-          />
-          <MapEventsHandler onLocationSelect={handleLocationSelect} />
-          <MapRecenter lat={position[0]} lng={position[1]} />
-          <Marker
-            position={position}
-            draggable={true}
-            icon={customIcon}
-            eventHandlers={{
-              dragend: handleMarkerDragEnd,
-            }}
-          />
-        </MapContainer>
+        {isMounted ? (
+          <MapContainer
+            key={mapKey}
+            center={position}
+            zoom={15}
+            scrollWheelZoom={false}
+            className="w-full h-full z-0"
+          >
+            <TileLayer
+              attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
+              url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+            />
+            <MapEventsHandler onLocationSelect={handleLocationSelect} />
+            <MapRecenter lat={position[0]} lng={position[1]} />
+            <Marker
+              position={position}
+              draggable={true}
+              icon={customIcon}
+              eventHandlers={{
+                dragend: handleMarkerDragEnd,
+              }}
+            />
+          </MapContainer>
+        ) : (
+          <div className="w-full h-full flex items-center justify-center text-xs text-neutral-500">
+            Inicializando mapa...
+          </div>
+        )}
 
         {/* Floating Quick Action Button & Address Preview */}
         <div className="absolute bottom-3 left-3 right-3 z-10 flex flex-col gap-2 pointer-events-none">

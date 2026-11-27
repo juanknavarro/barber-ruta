@@ -1,4 +1,5 @@
 import { RouteCalculationResult } from '@/types/database';
+import { APP_NAME } from '@/lib/brand';
 
 /**
  * Calculates Haversine distance in kilometers between two geographical points.
@@ -126,7 +127,7 @@ export async function reverseGeocodeNominatim(
     const response = await fetch(url, {
       headers: {
         Accept: 'application/json',
-        'User-Agent': 'BarberRuta-App/1.0',
+        'User-Agent': `${APP_NAME.replace(/\s+/g, '-')}-App/1.0`,
       },
     });
 

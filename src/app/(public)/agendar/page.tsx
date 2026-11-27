@@ -24,6 +24,8 @@ import { getAvailableSlots, AvailableSlot } from '@/services/availability';
 import { getBarberConfig } from '@/services/settings';
 import { formatCOP, formatTravelTime } from '@/lib/utils';
 import DynamicLocationPicker from '@/components/maps/DynamicLocationPicker';
+import BrandLogo from '@/components/BrandLogo';
+import { APP_NAME } from '@/lib/brand';
 
 // Default services fallback in case Supabase is empty or connection is offline
 const FALLBACK_SERVICES: Service[] = [
@@ -396,7 +398,9 @@ export default function AgendarCitaPage() {
               ¡Cita Confirmada con Éxito!
             </span>
             <h1 className="text-2xl font-black text-white">
-              Tu Barbero ya tiene la ruta lista
+              {confirmedBooking.serviceMode === 'local'
+                ? '¡Tu turno en la barbería está agendado!'
+                : 'Tu Barbero ya tiene la ruta lista'}
             </h1>
             <p className="text-xs text-neutral-400">
               Código de servicio: <span className="font-mono text-amber-400 font-bold">{confirmedBooking.trackingToken}</span>
@@ -453,10 +457,28 @@ export default function AgendarCitaPage() {
               <MessageSquare className="w-4 h-4" />
               Confirmar por WhatsApp al Barbero
             </a>
+
+            <div className="grid grid-cols-2 gap-2.5 pt-1">
+              <Link
+                href="/"
+                className="py-2.5 px-3 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-neutral-200 font-semibold text-xs flex items-center justify-center gap-1.5 transition"
+              >
+                ← Volver al Inicio
+              </Link>
+              <button
+                type="button"
+                onClick={() => setConfirmedBooking(null)}
+                className="py-2.5 px-3 rounded-xl bg-neutral-950 border border-neutral-800 hover:border-neutral-700 text-neutral-300 hover:text-white font-semibold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
+              >
+                Agendar otra cita
+              </button>
+            </div>
           </div>
 
           <p className="text-[11px] text-neutral-500">
-            Guarda este enlace o revisa tu WhatsApp para seguir la moto del barbero en tiempo real.
+            {confirmedBooking.serviceMode === 'local'
+              ? 'Guarda este enlace o revisa tu WhatsApp para consultar el estado de tu turno en la barbería.'
+              : 'Guarda este enlace o revisa tu WhatsApp para seguir la moto del barbero en tiempo real.'}
           </p>
         </div>
       </div>
@@ -471,19 +493,23 @@ export default function AgendarCitaPage() {
       <div className="max-w-xl mx-auto space-y-6">
         {/* Brand Header */}
         <div className="text-center space-y-2">
-          <Link href="/" className="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-400 text-2xl shadow-lg shadow-amber-500/5 mb-1 hover:scale-105 transition">
-            ✂️
+          <Link href="/" className="inline-flex justify-center mb-1 hover:scale-105 transition">
+            <BrandLogo
+              logoUrl={barberConfig?.logo_url}
+              businessName={barberConfig?.business_name || APP_NAME}
+              size="xl"
+            />
           </Link>
           <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
-            {barberConfig?.operation_mode === 'local'
-              ? `Agenda en ${barberConfig.business_name || 'la Barbería'}`
+            {serviceMode === 'local'
+              ? `Agenda en ${barberConfig?.business_name || APP_NAME}`
               : barberConfig?.operation_mode === 'hibrido'
-              ? `Agenda tu Cita — ${barberConfig.business_name || 'Barbería'}`
+              ? `Agenda tu Cita — ${barberConfig?.business_name || APP_NAME}`
               : 'Agenda tu Barbero a Domicilio'}
           </h1>
           <p className="text-xs sm:text-sm text-neutral-400">
-            {barberConfig?.operation_mode === 'local'
-              ? 'Sin contraseñas. Reconocimiento rápido por tu WhatsApp y reserva directa en nuestro local.'
+            {serviceMode === 'local'
+              ? 'Agenda tu turno presencial sin filas ni contratiempos.'
               : 'Sin contraseñas. Reconocimiento rápido por tu WhatsApp y cálculo inteligente de viaje en moto.'}
           </p>
         </div>
@@ -827,7 +853,7 @@ export default function AgendarCitaPage() {
               </label>
               <span className="text-[11px] text-neutral-400 flex items-center gap-1">
                 <Navigation className="w-3 h-3 text-blue-400" />
-                Calculado con OSRM
+                {serviceMode === 'local' ? 'Turnos del local' : 'Calculado con OSRM'}
               </span>
             </div>
 
@@ -835,12 +861,14 @@ export default function AgendarCitaPage() {
               <div className="py-8 text-center space-y-2">
                 <Navigation className="w-6 h-6 text-amber-400 animate-spin mx-auto" />
                 <p className="text-xs text-neutral-400">
-                  Calculando tiempos reales de viaje en moto y holgura...
+                  {serviceMode === 'local'
+                    ? 'Consultando turnos disponibles en el local...'
+                    : 'Calculando tiempos reales de viaje en moto y holgura...'}
                 </p>
               </div>
             ) : availableSlots.length === 0 ? (
               <div className="py-6 text-center text-xs text-neutral-500 bg-neutral-950/60 rounded-2xl border border-neutral-800 p-4">
-                No hay horarios disponibles para esta fecha con los tiempos de traslado calculados. Intenta con otra fecha.
+                No hay horarios disponibles para esta fecha. Intenta con otra fecha.
               </div>
             ) : (
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
@@ -863,7 +891,9 @@ export default function AgendarCitaPage() {
                           isSelected ? 'text-neutral-900/90' : 'text-neutral-400'
                         }`}
                       >
-                        🛵 ~{formatTravelTime(slot.travelTimeMinutes)} viaje
+                        {serviceMode === 'local'
+                          ? '💈 En el local'
+                          : `🛵 ~${formatTravelTime(slot.travelTimeMinutes)} viaje`}
                       </span>
                     </button>
                   );
@@ -908,7 +938,9 @@ export default function AgendarCitaPage() {
             ) : (
               <>
                 <Sparkles className="w-5 h-5" />
-                Confirmar Reserva a Domicilio {selectedService ? `(${formatCOP(selectedService.price)})` : ''}
+                {serviceMode === 'local'
+                  ? `Confirmar Reserva en el Local ${selectedService ? `(${formatCOP(selectedService.price)})` : ''}`
+                  : `Confirmar Reserva a Domicilio ${selectedService ? `(${formatCOP(selectedService.price)})` : ''}`}
               </>
             )}
           </button>

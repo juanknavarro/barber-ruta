@@ -434,7 +434,7 @@ export default function WalkInModal({
                 }`}
               >
                 <Scissors className="w-4 h-4 text-amber-400" />
-                <span>Atender Ahora (En Sitio)</span>
+                <span>{serviceMode === 'local' ? 'En Silla Ahora' : 'Atender Ahora (En Sitio)'}</span>
               </button>
 
               <button

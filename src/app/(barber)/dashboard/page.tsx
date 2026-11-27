@@ -89,6 +89,8 @@ import DynamicLocationPicker from '@/components/maps/DynamicLocationPicker';
 import MonthlyCalendarView from '@/components/dashboard/MonthlyCalendarView';
 import WalkInModal from '@/components/dashboard/WalkInModal';
 import FamilyServiceModal from '@/components/dashboard/FamilyServiceModal';
+import BrandLogo from '@/components/BrandLogo';
+import { APP_NAME } from '@/lib/brand';
 
 type DashboardTab = 'ruta' | 'recordatorios' | 'calendario' | 'clientes' | 'finanzas' | 'ajustes';
 
@@ -695,6 +697,18 @@ function BarberDashboardContent() {
     }
   };
 
+  const handleActionConfirmada = async (app: AppointmentWithDetails) => {
+    setActionLoadingId(app.id);
+    const success = await updateAppointmentStatus(app.id, 'confirmada');
+    setActionLoadingId(null);
+
+    if (success) {
+      setAppointments((prev) =>
+        prev.map((a) => (a.id === app.id ? { ...a, status: 'confirmada' } : a))
+      );
+    }
+  };
+
   const handleActionAlistando = async (app: AppointmentWithDetails) => {
     setActionLoadingId(app.id);
     const success = await updateAppointmentStatus(app.id, 'alistando');
@@ -750,7 +764,7 @@ function BarberDashboardContent() {
         const trackingUrl = `${baseUrl}/track/${app.tracking_token}`;
         const msg = encodeURIComponent(
           isLocal
-            ? `¡Hola ${app.client.full_name}! Ya estamos listos esperándote en nuestro local (${barberConfig?.base_address || 'Sede Principal'}). 💈 Ver detalles: ${trackingUrl}`
+            ? `¡Hola ${app.client.full_name}! Ya es tu turno, te esperamos en la silla de ${barberConfig?.business_name || APP_NAME} (${barberConfig?.base_address || 'Sede Principal'}). 💈 Ver detalles: ${trackingUrl}`
             : `¡Voy en camino a tu ubicación! 🛵 Llego en aprox. ${formatTravelTime(app.travel_time_minutes)}. Sigue mi recorrido aquí: ${trackingUrl}`
         );
         window.open(`https://wa.me/57${app.client.phone.slice(-10)}?text=${msg}`, '_blank');
@@ -1761,76 +1775,134 @@ function BarberDashboardContent() {
         {!isFinished && (
           <div className="pt-2 border-t border-neutral-800/60 space-y-2">
             <span className="text-[11px] font-bold text-neutral-400 uppercase tracking-wider block">
-              Acciones de Parada (Máquina de Estados + WhatsApp):
+              {app.service_mode === 'local'
+                ? 'Acciones de Turno en Local (Estado + WhatsApp):'
+                : 'Acciones de Parada (Máquina de Estados + WhatsApp):'}
             </span>
 
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-              <button
-                type="button"
-                disabled={isActionLoading}
-                onClick={() => handleActionAlistando(app)}
-                className={`py-2 px-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition ${
-                  app.status === 'alistando'
-                    ? 'bg-amber-500 text-neutral-950 font-bold'
-                    : 'bg-neutral-800 hover:bg-neutral-700 text-neutral-200'
-                }`}
-              >
-                <Wrench className="w-3.5 h-3.5" />
-                🛠️ Alistando
-              </button>
+            {app.service_mode === 'local' ? (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <button
+                  type="button"
+                  disabled={isActionLoading}
+                  onClick={() => handleActionConfirmada(app)}
+                  className={`py-2 px-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition ${
+                    app.status === 'confirmada' || app.status === 'pendiente' || app.status === 'alistando'
+                      ? 'bg-amber-500 text-neutral-950 font-bold'
+                      : 'bg-neutral-800 hover:bg-neutral-700 text-neutral-200'
+                  }`}
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>Confirmada</span>
+                </button>
 
-              <button
-                type="button"
-                disabled={isActionLoading}
-                onClick={() => handleActionEnCamino(app)}
-                className={`py-2 px-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition ${
-                  app.status === 'en_camino'
-                    ? 'bg-blue-500 text-white font-bold'
-                    : 'bg-neutral-800 hover:bg-neutral-700 text-blue-300'
-                }`}
-              >
-                <Navigation className="w-3.5 h-3.5 shrink-0" />
-                <span>{app.service_mode === 'local' ? '💈 Listo / Esperando en local' : '🛵 En Camino'}</span>
-              </button>
+                <button
+                  type="button"
+                  disabled={isActionLoading}
+                  onClick={() => handleActionEnCamino(app)}
+                  className={`py-2 px-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition ${
+                    app.status === 'en_camino' || app.status === 'en_sitio'
+                      ? 'bg-blue-500 text-white font-bold'
+                      : 'bg-neutral-800 hover:bg-neutral-700 text-blue-300'
+                  }`}
+                >
+                  <Scissors className="w-3.5 h-3.5 shrink-0" />
+                  <span>💈 En Silla / Tu Turno</span>
+                </button>
 
-              <button
-                type="button"
-                disabled={isActionLoading}
-                onClick={() => handleActionEnSitio(app)}
-                className={`py-2 px-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition ${
-                  app.status === 'en_sitio'
-                    ? 'bg-emerald-500 text-neutral-950 font-bold'
-                    : 'bg-neutral-800 hover:bg-neutral-700 text-emerald-300'
-                }`}
-              >
-                <MapPin className="w-3.5 h-3.5" />
-                📍 En Sitio
-              </button>
+                <button
+                  type="button"
+                  disabled={isActionLoading}
+                  onClick={() => handleActionCompletada(app, stop.unifiedFamilyAppointments)}
+                  className="py-2 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition shadow-sm cursor-pointer"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>
+                    {stop.unifiedFamilyAppointments.length > 0
+                      ? `✅ Cobrar (${formatCOP(stop.totalStopPrice)})`
+                      : '✅ Atendido'}
+                  </span>
+                </button>
 
-              <button
-                type="button"
-                disabled={isActionLoading}
-                onClick={() => handleActionCompletada(app, stop.unifiedFamilyAppointments)}
-                className="py-2 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition shadow-sm cursor-pointer"
-              >
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>
-                  {stop.unifiedFamilyAppointments.length > 0
-                    ? `✅ Cobrar Visita (${formatCOP(stop.totalStopPrice)})`
-                    : '✅ Atendido'}
-                </span>
-              </button>
+                <button
+                  type="button"
+                  disabled={isActionLoading}
+                  onClick={() => handleActionNoAsistio(app)}
+                  className="py-2 px-2.5 rounded-xl bg-rose-950/80 hover:bg-rose-900 border border-rose-800/80 text-rose-300 font-semibold text-xs flex items-center justify-center gap-1.5 transition"
+                >
+                  <XCircle className="w-3.5 h-3.5" />
+                  <span>❌ No Asistió</span>
+                </button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                <button
+                  type="button"
+                  disabled={isActionLoading}
+                  onClick={() => handleActionAlistando(app)}
+                  className={`py-2 px-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition ${
+                    app.status === 'alistando'
+                      ? 'bg-amber-500 text-neutral-950 font-bold'
+                      : 'bg-neutral-800 hover:bg-neutral-700 text-neutral-200'
+                  }`}
+                >
+                  <Wrench className="w-3.5 h-3.5" />
+                  🛠️ Alistando
+                </button>
 
-              <button
-                type="button"
-                disabled={isActionLoading}
-                onClick={() => handleActionNoAsistio(app)}
-                className="py-2 px-2.5 rounded-xl bg-rose-950/80 hover:bg-rose-900 border border-rose-800/80 text-rose-300 font-semibold text-xs flex items-center justify-center gap-1.5 transition"
-              >
-                <XCircle className="w-3.5 h-3.5" />
-                ❌ No Asistió
-              </button>
-            </div>
+                <button
+                  type="button"
+                  disabled={isActionLoading}
+                  onClick={() => handleActionEnCamino(app)}
+                  className={`py-2 px-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition ${
+                    app.status === 'en_camino'
+                      ? 'bg-blue-500 text-white font-bold'
+                      : 'bg-neutral-800 hover:bg-neutral-700 text-blue-300'
+                  }`}
+                >
+                  <Navigation className="w-3.5 h-3.5 shrink-0" />
+                  <span>🛵 En Camino</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isActionLoading}
+                  onClick={() => handleActionEnSitio(app)}
+                  className={`py-2 px-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition ${
+                    app.status === 'en_sitio'
+                      ? 'bg-emerald-500 text-neutral-950 font-bold'
+                      : 'bg-neutral-800 hover:bg-neutral-700 text-emerald-300'
+                  }`}
+                >
+                  <MapPin className="w-3.5 h-3.5" />
+                  📍 En Sitio
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isActionLoading}
+                  onClick={() => handleActionCompletada(app, stop.unifiedFamilyAppointments)}
+                  className="py-2 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition shadow-sm cursor-pointer"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>
+                    {stop.unifiedFamilyAppointments.length > 0
+                      ? `✅ Cobrar Visita (${formatCOP(stop.totalStopPrice)})`
+                      : '✅ Atendido'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isActionLoading}
+                  onClick={() => handleActionNoAsistio(app)}
+                  className="py-2 px-2.5 rounded-xl bg-rose-950/80 hover:bg-rose-900 border border-rose-800/80 text-rose-300 font-semibold text-xs flex items-center justify-center gap-1.5 transition"
+                >
+                  <XCircle className="w-3.5 h-3.5" />
+                  ❌ No Asistió
+                </button>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -1841,19 +1913,21 @@ function BarberDashboardContent() {
     <div className="min-h-screen bg-neutral-950 text-neutral-100 flex flex-col pb-20 sm:pb-8">
       {/* Top Header */}
       <header className="border-b border-neutral-800 bg-neutral-900/60 backdrop-blur px-4 py-3.5 sticky top-0 z-30">
-        <div className="max-w-3xl mx-auto flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <Link
-              href="/"
-              className="w-9 h-9 rounded-2xl bg-amber-500/10 text-amber-400 flex items-center justify-center font-bold text-lg border border-amber-500/30 hover:scale-105 transition"
-            >
-              ✂️
+        <div className="max-w-3xl mx-auto flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Link href="/" className="hover:scale-105 transition shrink-0">
+              <BrandLogo
+                logoUrl={barberConfig?.logo_url}
+                businessName={barberConfig?.business_name || APP_NAME}
+                size="sm"
+              />
             </Link>
-            <div>
-              <h1 className="text-base sm:text-lg font-bold tracking-tight text-white flex items-center gap-2">
-                {barberConfig?.business_name || 'BarberRuta'} <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/20 font-semibold">Panel Barbero</span>
+            <div className="min-w-0">
+              <h1 className="text-sm sm:text-lg font-bold tracking-tight text-white flex items-center gap-1.5 truncate">
+                <span className="truncate">{barberConfig?.business_name || APP_NAME}</span>
+                <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/20 font-semibold shrink-0 hidden xs:inline-block sm:inline-block">Panel Barbero</span>
               </h1>
-              <p className="text-[10px] text-neutral-400">Rutas en moto, estados y finanzas</p>
+              <p className="text-[10px] text-neutral-400 truncate">Rutas en moto, estados y finanzas</p>
             </div>
           </div>
 
@@ -2721,10 +2795,88 @@ function BarberDashboardContent() {
                       type="text"
                       value={configForm.business_name || ''}
                       onChange={(e) => setConfigForm({ ...configForm, business_name: e.target.value })}
-                      placeholder="Ej. BarberRuta VIP"
+                      placeholder={`Ej. ${APP_NAME} VIP`}
                       className="w-full px-3.5 py-2.5 bg-neutral-950 border border-neutral-800 rounded-xl text-xs text-neutral-200 focus:outline-none focus:border-amber-500 transition"
                       required
                     />
+                  </div>
+
+                  {/* Logo del Negocio / Barbería (Marca Blanca) */}
+                  <div className="sm:col-span-2 p-4 rounded-2xl bg-neutral-950/70 border border-neutral-800 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <label className="block text-xs font-bold text-white">
+                          Logo del Negocio / Barbería (Marca Blanca)
+                        </label>
+                        <p className="text-[11px] text-neutral-400">
+                          Sube una imagen (se optimiza a 256×256px) o pega una URL para mostrar tu logo en toda la app.
+                        </p>
+                      </div>
+                      <BrandLogo
+                        logoUrl={configForm.logo_url}
+                        businessName={configForm.business_name || APP_NAME}
+                        size="xl"
+                      />
+                    </div>
+
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <label className="px-3.5 py-2 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 text-amber-400 text-xs font-bold cursor-pointer transition flex items-center justify-center gap-1.5 shrink-0">
+                        <span>Subir Imagen</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            if (!file) return;
+                            const reader = new FileReader();
+                            reader.onload = () => {
+                              const img = new Image();
+                              img.onload = () => {
+                                const maxDim = 256;
+                                const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+                                const canvas = document.createElement('canvas');
+                                canvas.width = Math.max(1, Math.round(img.width * scale));
+                                canvas.height = Math.max(1, Math.round(img.height * scale));
+                                const ctx = canvas.getContext('2d');
+                                if (!ctx) return;
+                                ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+                                let dataUrl = canvas.toDataURL('image/webp', 0.85);
+                                if (!dataUrl.startsWith('data:image/webp')) {
+                                  dataUrl = canvas.toDataURL('image/png');
+                                }
+                                setConfigForm((prev) => ({ ...prev, logo_url: dataUrl }));
+                              };
+                              img.src = String(reader.result);
+                            };
+                            reader.readAsDataURL(file);
+                            e.target.value = '';
+                          }}
+                        />
+                      </label>
+
+                      <input
+                        type="url"
+                        value={configForm.logo_url?.startsWith('data:') ? '' : configForm.logo_url || ''}
+                        onChange={(e) => setConfigForm({ ...configForm, logo_url: e.target.value || null })}
+                        placeholder={
+                          configForm.logo_url?.startsWith('data:')
+                            ? 'Imagen subida desde tu dispositivo ✓ (pega URL para reemplazar)'
+                            : 'https://tu-sitio.com/logo.png'
+                        }
+                        className="flex-1 px-3 py-2 bg-neutral-900 border border-neutral-800 rounded-xl text-xs text-neutral-200 focus:outline-none focus:border-amber-500 transition"
+                      />
+
+                      {configForm.logo_url && (
+                        <button
+                          type="button"
+                          onClick={() => setConfigForm({ ...configForm, logo_url: null })}
+                          className="px-3 py-2 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-neutral-300 text-xs font-semibold transition shrink-0 cursor-pointer"
+                        >
+                          Restaurar Ícono
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   {/* Teléfono / WhatsApp */}
@@ -2950,6 +3102,7 @@ function BarberDashboardContent() {
                 <div className="space-y-1.5">
                   <div className="rounded-2xl overflow-hidden border border-neutral-800 shadow-inner">
                     <DynamicLocationPicker
+                      key={`base-map-${activeTab}`}
                       initialLat={configForm.base_lat ?? 8.7509}
                       initialLng={configForm.base_lng ?? -75.8814}
                       label="Punto Base de Salida (Montería)"

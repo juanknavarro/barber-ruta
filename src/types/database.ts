@@ -41,6 +41,7 @@ export interface BarberConfig {
   work_end_time: string;   // e.g., "19:00:00"
   buffer_minutes: number;
   operation_mode?: OperationMode;
+  logo_url?: string | null;
   custom_banks?: CustomBankConfig[] | null;
   created_at: string;
   updated_at: string;

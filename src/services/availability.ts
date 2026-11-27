@@ -1,6 +1,7 @@
 import { supabase } from '@/lib/supabase/client';
 import { calculateTravelTime } from './routing';
 import { BarberConfig, ServiceMode } from '@/types/database';
+import { APP_NAME } from '@/lib/brand';
 
 export interface AvailableSlot {
   time: string; // "09:00"
@@ -33,7 +34,7 @@ function formatMinutesToTime(totalMinutes: number): string {
 
 const DEFAULT_CONFIG: BarberConfig = {
   id: 'default',
-  business_name: 'BarberRuta',
+  business_name: APP_NAME,
   barber_name: 'Barbero Pro',
   phone: '+573001234567',
   base_address: 'Centro, Montería',

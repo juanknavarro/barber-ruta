@@ -1,19 +1,39 @@
+'use client';
+
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { Scissors, Navigation, Calendar, ShieldCheck, ArrowRight, Clock, MapPin, DollarSign } from 'lucide-react';
+import { Navigation, Calendar, ShieldCheck, ArrowRight, Clock } from 'lucide-react';
+import BrandLogo from '@/components/BrandLogo';
+import { APP_NAME, IS_DEDICATED_LICENSE } from '@/lib/brand';
+import { getBarberConfig } from '@/services/settings';
+import { BarberConfig } from '@/types/database';
 
 export default function HomePage() {
+  const [config, setConfig] = useState<BarberConfig | null>(null);
+
+  useEffect(() => {
+    getBarberConfig().then(setConfig).catch(() => {});
+  }, []);
+
+  const brandName = config?.business_name?.trim() || APP_NAME;
+  const opMode = config?.operation_mode || 'domicilio';
+
   return (
     <div className="min-h-screen bg-neutral-950 text-neutral-100 flex flex-col justify-between selection:bg-amber-500 selection:text-neutral-950">
       {/* Top Navbar */}
       <header className="border-b border-neutral-800 bg-neutral-900/50 backdrop-blur sticky top-0 z-30 px-6 py-4">
         <div className="max-w-6xl mx-auto flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-400 flex items-center justify-center font-bold text-xl shadow-lg shadow-amber-500/10">
-              ✂️
-            </div>
+            <BrandLogo logoUrl={config?.logo_url} businessName={brandName} size="md" />
             <div>
-              <span className="font-extrabold text-lg tracking-tight text-white">BarberRuta</span>
-              <span className="block text-[10px] text-amber-400 font-medium tracking-wide uppercase">PWA Barberos a Domicilio</span>
+              <span className="font-extrabold text-lg tracking-tight text-white">{brandName}</span>
+              <span className="block text-[10px] text-amber-400 font-medium tracking-wide uppercase">
+                {opMode === 'local'
+                  ? 'Reservas en Barbería'
+                  : opMode === 'hibrido'
+                  ? 'Barbería en Local y a Domicilio'
+                  : 'Barberos a Domicilio'}
+              </span>
             </div>
           </div>
           <div className="flex items-center gap-3">
@@ -37,18 +57,22 @@ export default function HomePage() {
       <main className="max-w-5xl mx-auto px-6 py-16 sm:py-24 text-center space-y-8">
         <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-amber-500/10 border border-amber-500/20 text-amber-400 text-xs font-semibold">
           <Navigation className="w-3.5 h-3.5" />
-          Tiempos reales con OSRM & OpenStreetMap
+          {opMode === 'local'
+            ? 'Turnos presenciales sin filas'
+            : 'Tiempos reales con OSRM & OpenStreetMap'}
         </div>
 
         <h1 className="text-4xl sm:text-6xl font-black tracking-tight text-white max-w-3xl mx-auto leading-tight">
-          Tu Barbero VIP a Domicilio, <br />
+          {opMode === 'local' ? 'Tu Barbería VIP,' : 'Tu Barbero VIP a Domicilio,'} <br />
           <span className="text-transparent bg-clip-text bg-gradient-to-r from-amber-400 via-amber-200 to-amber-500">
-            con Rutas Inteligentes
+            {opMode === 'local' ? 'Turnos Sin Filas' : 'con Rutas Inteligentes'}
           </span>
         </h1>
 
         <p className="text-base sm:text-lg text-neutral-400 max-w-2xl mx-auto">
-          Gestiona citas considerando los tiempos de traslado en moto, permite a tus clientes agendar sin contraseñas y ofréceles seguimiento en tiempo real estilo delivery.
+          {opMode === 'local'
+            ? 'Agenda tu turno presencial en segundos sin contraseñas y recibe confirmación directa en tu WhatsApp.'
+            : 'Gestiona citas considerando los tiempos de traslado en moto, permite a tus clientes agendar sin contraseñas y ofréceles seguimiento en tiempo real.'}
         </p>
 
         {/* CTA Buttons */}
@@ -75,9 +99,13 @@ export default function HomePage() {
             <div className="w-10 h-10 rounded-xl bg-amber-500/10 text-amber-400 flex items-center justify-center">
               <Clock className="w-5 h-5" />
             </div>
-            <h3 className="font-bold text-white text-base">Traslados en Moto Reales</h3>
+            <h3 className="font-bold text-white text-base">
+              {opMode === 'local' ? 'Agenda Sin Esperas' : 'Traslados en Moto Reales'}
+            </h3>
             <p className="text-xs text-neutral-400 leading-relaxed">
-              Cálculo de trayectos con OSRM para evitar retrasos y respetar los tiempos entre cada cliente.
+              {opMode === 'local'
+                ? 'Horarios optimizados en tiempo real para que llegues directo a la silla sin hacer fila.'
+                : 'Cálculo de trayectos con OSRM para evitar retrasos y respetar los tiempos entre cada cliente.'}
             </p>
           </div>
 
@@ -87,7 +115,7 @@ export default function HomePage() {
             </div>
             <h3 className="font-bold text-white text-base">Tracking en Vivo</h3>
             <p className="text-xs text-neutral-400 leading-relaxed">
-              El cliente sigue el recorrido en vivo con Supabase Realtime y Leaflet, sabiendo cuándo llega su barbero.
+              El cliente sigue el estado de su cita en vivo con Supabase Realtime y sabe exactamente cuándo es su turno.
             </p>
           </div>
 
@@ -105,7 +133,7 @@ export default function HomePage() {
 
       {/* Footer */}
       <footer className="border-t border-neutral-900 py-6 text-center text-xs text-neutral-600">
-        BarberRuta &copy; 2026 — Plataforma SaaS PWA para Barberos a Domicilio.
+        {brandName} &copy; 2026 — {IS_DEDICATED_LICENSE ? 'Sistema de Reservas y Gestión.' : 'Plataforma SaaS PWA para Barberías.'}
       </footer>
     </div>
   );

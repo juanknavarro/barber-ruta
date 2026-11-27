@@ -1,5 +1,6 @@
 import { supabase } from '@/lib/supabase/client';
 import { BarberConfig, CustomBankConfig, Service } from '@/types/database';
+import { APP_NAME } from '@/lib/brand';
 
 export const DEFAULT_CUSTOM_BANKS: CustomBankConfig[] = [
   { id: 'nequi', label: 'Nequi', active: true },
@@ -12,7 +13,7 @@ export const DEFAULT_CUSTOM_BANKS: CustomBankConfig[] = [
 
 const DEFAULT_CONFIG: BarberConfig = {
   id: 'default',
-  business_name: 'BarberRuta VIP Domicilios',
+  business_name: APP_NAME,
   barber_name: 'Carlos "El Mago" Mendoza',
   phone: '+573001234567',
   base_address: 'Calle 41 # 15-20, Centro, Montería',
@@ -22,6 +23,7 @@ const DEFAULT_CONFIG: BarberConfig = {
   work_end_time: '19:00:00',
   buffer_minutes: 15,
   operation_mode: 'domicilio',
+  logo_url: null,
   custom_banks: DEFAULT_CUSTOM_BANKS,
   created_at: '2026-10-30T00:00:00.000Z',
   updated_at: '2026-10-30T00:00:00.000Z',
@@ -130,6 +132,7 @@ export async function updateBarberConfig(
           work_end_time: DEFAULT_CONFIG.work_end_time,
           buffer_minutes: DEFAULT_CONFIG.buffer_minutes,
           operation_mode: DEFAULT_CONFIG.operation_mode,
+          logo_url: DEFAULT_CONFIG.logo_url,
           custom_banks: DEFAULT_CUSTOM_BANKS,
           ...payload,
         };
@@ -150,11 +153,12 @@ export async function updateBarberConfig(
     }
 
     // Graceful retry if optional columns are missing in Supabase schema cache
-    if (error && error.message && (error.message.includes('custom_banks') || error.message.includes('operation_mode') || error.message.includes('schema cache') || error.message.includes('column'))) {
+    if (error && error.message && (error.message.includes('custom_banks') || error.message.includes('operation_mode') || error.message.includes('logo_url') || error.message.includes('schema cache') || error.message.includes('column'))) {
       logWarn('Retrying without unsupported column', error);
       const retryUpdates = { ...cleanUpdates };
       if (error.message.includes('custom_banks')) delete retryUpdates.custom_banks;
       if (error.message.includes('operation_mode')) delete retryUpdates.operation_mode;
+      if (error.message.includes('logo_url')) delete retryUpdates.logo_url;
       const retry = await executeWrite(retryUpdates, targetId);
       data = retry.data;
       error = retry.error;
